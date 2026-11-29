@@ -105,6 +105,8 @@ import androidx.tv.material3.MaterialTheme as TvMaterialTheme
 import androidx.tv.material3.Surface as TvSurface
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import kotlinx.coroutines.flow.collectLatest
 import coil.request.ImageRequest
 import androidx.compose.animation.core.LinearEasing
@@ -540,8 +542,8 @@ private fun AmberHome() {
     var homeSide by remember { mutableIntStateOf(prefs.getInt("home_side", 0).coerceIn(0, 1)) }
     var homeContentMode by remember { mutableIntStateOf(prefs.getInt("home_content_mode", 1).coerceIn(0, 2)) }
     var homeIconPosition by remember { mutableIntStateOf(prefs.getInt("home_icon_position", 0).coerceIn(0, 1)) }
-    var homeFontSize by remember { mutableIntStateOf(prefs.getInt("home_font_size", 16).coerceIn(12, 28)) }
-    var homeIconSize by remember { mutableIntStateOf(prefs.getInt("home_icon_size", 42).coerceIn(24, 72)) }
+    var homeFontSize by remember { mutableIntStateOf(prefs.getInt("list_font_size", 44).coerceIn(24, 64)) }
+    var homeIconSize by remember { mutableIntStateOf(prefs.getInt("list_icon_size", 32).coerceIn(20, 64)) }
     var dockWiggle by remember { mutableStateOf(false) }
     var dockActionPackage by remember { mutableStateOf<String?>(null) }
     var movingDockPackage by remember { mutableStateOf<String?>(null) }
@@ -555,10 +557,14 @@ private fun AmberHome() {
     var dockScrollJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val homeScroller = remember(homeListState) { SmoothListScroller(homeListState, scope) }
+    val dockScroller = remember(dockListState) { SmoothListScroller(dockListState, scope) }
     SideEffect {
         // Bounce intensity 0 = critically damped (pure glide); higher values allow overshoot.
-        homeScroller.dampingRatio = (1f - 0.22f * dockBounceIntensity).coerceIn(0.5f, 1f)
+        val damping = (1f - 0.22f * dockBounceIntensity).coerceIn(0.5f, 1f)
+        homeScroller.dampingRatio = damping
         homeScroller.stiffness = 420f
+        dockScroller.dampingRatio = damping
+        dockScroller.stiffness = 380f
     }
     var weather by remember { mutableStateOf<WeatherInfo?>(null) }
     var wakeRefreshTick by remember { mutableIntStateOf(0) }
@@ -648,7 +654,7 @@ private fun AmberHome() {
     CompositionLocalProvider(LocalAmberPalette provides AmberPalette(glassSurface, glassFocus, accentColors[accentChoice], if (themeMode == 1) Color.White.copy(alpha = .9f) else Color.White.copy(alpha = .38f), if (themeMode == 1) Color(0xFF17232C) else Color.White, if (themeMode == 1) Color(0xFF52616A) else Color.White.copy(alpha = .58f))) {
     Box(Modifier.fillMaxSize().background(surfaceColors[surfaceChoice])) {
         wallpaperItems.getOrNull(wallpaperChoice)?.let { wallpaper ->
-            HomeWallpaper(wallpaper.url, desktopKenBurns, desktopKenBurnsSpeed, desktopKenBurnsZoom) { homeScroller.isMoving.value }
+            HomeWallpaper(wallpaper.url, desktopKenBurns, desktopKenBurnsSpeed, desktopKenBurnsZoom) { homeScroller.isMoving.value || dockScroller.isMoving.value }
         }
         AnimatedContent(
             targetState = screen,
@@ -660,64 +666,156 @@ private fun AmberHome() {
         ) { activeScreen ->
         when (activeScreen) {
             Screen.HOME -> {
-                Box(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(start = 72.dp, end = 76.dp, top = 24.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        HomeClock(font, showWeather, weather)
-                        Row(Modifier.padding(horizontal = 4.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ProfileHeaderButton { showProfiles = true }
-                            HeaderButton(Icons.Default.Apps, "All apps") { screen = Screen.ALL_APPS }
-                            HeaderButton(Icons.Default.Settings, "Launcher settings") { screen = Screen.SETTINGS }
+                val homeApps = dock.mapNotNull { p -> apps.find { it.packageName == p } }
+                if (homeLayout == 0) {
+                    // ============================== DOCK (frosted glass, bottom) ==============================
+                    Box(Modifier.fillMaxSize()) {
+                        Row(Modifier.fillMaxWidth().padding(start = 72.dp, end = 76.dp, top = 24.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            HomeClock(font, showWeather, weather)
+                            Row(Modifier.padding(horizontal = 4.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                ProfileHeaderButton { showProfiles = true }
+                                HeaderButton(Icons.Default.Apps, "All apps") { screen = Screen.ALL_APPS }
+                                HeaderButton(Icons.Default.Settings, "Launcher settings") { screen = Screen.SETTINGS }
+                            }
+                        }
+                        val dockShape = RoundedCornerShape(36.dp)
+                        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 74.dp, end = 74.dp, bottom = 40.dp).height(148.dp).clip(dockShape)) {
+                            // Frosted-glass surface. The grain is generated once and cached, so scrolling never redraws it.
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .clip(dockShape)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                LocalAmberPalette.current.surface.copy(alpha = .58f),
+                                                LocalAmberPalette.current.surface.copy(alpha = .62f),
+                                                LocalAmberPalette.current.surface.copy(alpha = .84f)
+                                            )
+                                        )
+                                    )
+                                    .drawWithCache {
+                                        val level = dockNoise
+                                        val lights = ArrayList<androidx.compose.ui.geometry.Offset>()
+                                        val darks = ArrayList<androidx.compose.ui.geometry.Offset>()
+                                        if (level > 0) {
+                                            val random = kotlin.random.Random(7319)
+                                            val dotCount = (size.width * size.height / 105f * level / 100f).toInt()
+                                            repeat(dotCount) {
+                                                val point = androidx.compose.ui.geometry.Offset(random.nextFloat() * size.width, random.nextFloat() * size.height)
+                                                if (random.nextBoolean()) lights.add(point) else darks.add(point)
+                                            }
+                                        }
+                                        val grainAlpha = .11f * level / 100f
+                                        onDrawWithContent {
+                                            drawContent()
+                                            if (lights.isNotEmpty()) drawPoints(lights, PointMode.Points, Color.White.copy(alpha = grainAlpha), 1.3.dp.toPx(), StrokeCap.Round)
+                                            if (darks.isNotEmpty()) drawPoints(darks, PointMode.Points, Color.Black.copy(alpha = grainAlpha), 1.6.dp.toPx(), StrokeCap.Round)
+                                        }
+                                    }
+                                    .border(1.dp, Color.White.copy(alpha = .18f), dockShape)
+                            )
+                            WithoutAutoBringIntoView {
+                                LazyRow(
+                                    state = dockListState,
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 6.dp)
+                                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                        .drawWithContent {
+                                            drawContent()
+                                            drawRect(brush = Brush.horizontalGradient(0f to Color.Transparent, 0.10f to Color.White, 0.90f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    items(homeApps, key = { it.packageName }) { app ->
+                                        val index = dock.indexOf(app.packageName)
+                                        val lazyIndex = homeApps.indexOfFirst { it.packageName == app.packageName }
+                                        AppDockItem(app, index, iconMode, removeIconBackground, font, dockWiggle, showAppNames,
+                                            liquid = { dockLiquid.value }, listState = dockListState,
+                                            isMoving = movingDockPackage == app.packageName,
+                                            onLongPress = { dockActionPackage = app.packageName },
+                                            onRemove = { saveDock(dock - app.packageName); dockActionPackage = null },
+                                            onClick = { if (movingDockPackage == app.packageName) movingDockPackage = null else if (dockWiggle) dockWiggle = false else launch(app) },
+                                            onFocused = {
+                                                val movingRight = lastDockFocusedIndex < 0 || index > lastDockFocusedIndex
+                                                lastDockFocusedIndex = index
+                                                val bounce = dockBounceIntensity
+                                                if (bounce > 0f) scope.launch {
+                                                    val kick = (dockLiquid.value + (if (movingRight) .5f else -.5f) * bounce).coerceIn(-1.2f, 1.2f)
+                                                    dockLiquid.snapTo(kick)
+                                                    dockLiquid.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 170f))
+                                                }
+                                                dockScroller.follow(app.packageName, lazyIndex, 0.62f)
+                                            },
+                                            onMove = { delta -> moveDockItem(index, delta) }
+                                        )
+                                    }
+                                    item(key = "dock_add_button") {
+                                        Box(Modifier.onFocusChanged { if (it.hasFocus) dockScroller.follow("dock_add_button", homeApps.size, 0.62f) }) {
+                                            AddDockButton { showAddDockDialog = true }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    val homeApps = dock.mapNotNull { p -> apps.find { it.packageName == p } }
-                    val sideAlignment = if (homeSide == 0) Alignment.CenterStart else Alignment.CenterEnd
-                    val panelShape = RoundedCornerShape(if (homeLayout == 0) 32.dp else 25.dp)
-                    Box(Modifier.align(sideAlignment)
-                        .padding(start = if (homeSide == 0) 38.dp else 0.dp, end = if (homeSide == 1) 38.dp else 0.dp, top = 112.dp, bottom = 30.dp)
-                        .width(if (homeLayout == 0) 172.dp else 380.dp).fillMaxHeight(.78f)
-                        .clip(panelShape)
-                        .background(Brush.verticalGradient(listOf(LocalAmberPalette.current.surface.copy(alpha = .46f), LocalAmberPalette.current.surface.copy(alpha = .78f))))
-                        .border(1.dp, Color.White.copy(alpha = .16f), panelShape)
-                    ) {
+                } else {
+                    // ============================== LIST (big type, no panel) ==============================
+                    Box(Modifier.fillMaxSize()) {
+                        Column(Modifier.align(Alignment.TopEnd).padding(top = 26.dp, end = 76.dp), horizontalAlignment = Alignment.End) {
+                            HomeClock(font, showWeather, weather, large = true, alignEnd = true)
+                        }
+                        val listAtLeft = homeSide == 0
                         WithoutAutoBringIntoView {
-                        LazyColumn(state = homeListState, modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 12.dp)
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                            .drawWithContent { drawContent(); drawRect(brush = Brush.verticalGradient(0f to Color.Transparent, .07f to Color.White, .93f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn) },
-                            contentPadding = PaddingValues(vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (homeLayout == 0) 9.dp else 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            items(homeApps, key = { it.packageName }) { app ->
-                                val index = dock.indexOf(app.packageName)
-                                val lazyIndex = homeApps.indexOfFirst { it.packageName == app.packageName }
-                                Box(Modifier.fillMaxWidth().graphicsLayer {
-                                    // Liquid list: soft fisheye toward the middle + a velocity stretch while gliding.
-                                    val info = homeListState.layoutInfo
-                                    val self = info.visibleItemsInfo.firstOrNull { it.key == app.packageName }
-                                    if (self != null) {
-                                        val half = (info.viewportEndOffset - info.viewportStartOffset) / 2f
-                                        val center = info.viewportStartOffset + half
-                                        val n = if (half > 0f) ((self.offset + self.size / 2f - center) / half).coerceIn(-1f, 1f) else 0f
-                                        val near = 1f - abs(n)
-                                        val base = 0.955f + 0.045f * near * near
-                                        val stretch = abs(homeScroller.stretch.floatValue) * dockBounceIntensity * 0.045f
-                                        scaleY = base * (1f + stretch)
-                                        scaleX = base * (1f - stretch * 0.6f)
+                            LazyColumn(
+                                state = homeListState,
+                                modifier = Modifier.align(if (listAtLeft) Alignment.TopStart else Alignment.TopEnd)
+                                    .padding(start = if (listAtLeft) 96.dp else 0.dp, end = if (listAtLeft) 0.dp else 96.dp, top = 120.dp, bottom = 36.dp)
+                                    .width(720.dp).fillMaxHeight()
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(brush = Brush.verticalGradient(0f to Color.Transparent, .05f to Color.White, .70f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                                    },
+                                contentPadding = PaddingValues(top = 56.dp, bottom = 120.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalAlignment = if (listAtLeft) Alignment.Start else Alignment.End
+                            ) {
+                                items(homeApps, key = { it.packageName }) { app ->
+                                    val index = dock.indexOf(app.packageName)
+                                    val lazyIndex = homeApps.indexOfFirst { it.packageName == app.packageName }
+                                    Box(Modifier.fillMaxWidth().graphicsLayer {
+                                        // Liquid list: soft fisheye toward the middle + a velocity stretch while gliding.
+                                        val info = homeListState.layoutInfo
+                                        val self = info.visibleItemsInfo.firstOrNull { it.key == app.packageName }
+                                        if (self != null) {
+                                            val half = (info.viewportEndOffset - info.viewportStartOffset) / 2f
+                                            val center = info.viewportStartOffset + half
+                                            val n = if (half > 0f) ((self.offset + self.size / 2f - center) / half).coerceIn(-1f, 1f) else 0f
+                                            val near = 1f - abs(n)
+                                            val base = 0.94f + 0.06f * near * near
+                                            val stretch = abs(homeScroller.stretch.floatValue) * dockBounceIntensity * 0.04f
+                                            transformOrigin = TransformOrigin(if (listAtLeft) 0f else 1f, .5f)
+                                            scaleY = base * (1f + stretch)
+                                            scaleX = base * (1f - stretch * 0.6f)
+                                        }
+                                    }) {
+                                        ListAppEntry(app, homeSide, homeContentMode, homeIconPosition, homeIconSize, homeFontSize, iconMode, removeIconBackground, font,
+                                            wiggle = dockWiggle, isMoving = movingDockPackage == app.packageName,
+                                            onClick = { if (movingDockPackage == app.packageName) movingDockPackage = null else launch(app) },
+                                            onLongPress = { dockActionPackage = app.packageName },
+                                            onMove = { delta -> moveDockItem(index, delta) },
+                                            onFocused = { homeScroller.follow(app.packageName, lazyIndex, 0.34f) })
                                     }
-                                }) {
-                                    HomeAppEntry(app, homeLayout, homeContentMode, homeIconPosition, homeIconSize, homeFontSize, iconMode, removeIconBackground, font,
-                                        onClick = { launch(app) },
-                                        onFocused = { homeScroller.centerOn(app.packageName, lazyIndex) },
-                                        onLongPress = { dockActionPackage = app.packageName },
-                                        onMove = { delta -> moveDockItem(index, delta) })
                                 }
-                            }
-                            item(key = "home_add_app") {
-                                Box(Modifier.onFocusChanged { if (it.hasFocus) homeScroller.centerOn("home_add_app", homeApps.size) }) {
-                                    AddDockButton { showAddDockDialog = true }
+                                item(key = "home_add_app") {
+                                    ListAddEntry(homeSide, homeFontSize, onClick = { showAddDockDialog = true },
+                                        onFocused = { homeScroller.follow("home_add_app", homeApps.size, 0.34f) })
                                 }
                             }
                         }
+                        Column(Modifier.align(Alignment.BottomEnd).padding(end = 70.dp, bottom = 40.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            HomeTextButton("Profiles", Icons.Default.AccountCircle) { showProfiles = true }
+                            HomeTextButton("All apps", Icons.Default.Apps) { screen = Screen.ALL_APPS }
+                            HomeTextButton("Settings", Icons.Default.Settings) { screen = Screen.SETTINGS }
                         }
                     }
                 }
@@ -750,8 +848,8 @@ private fun AmberHome() {
                 homeSide = homeSide, onHomeSide = { homeSide = it; prefs.edit().putInt("home_side", it).apply() },
                 homeContentMode = homeContentMode, onHomeContentMode = { homeContentMode = it; prefs.edit().putInt("home_content_mode", it).apply() },
                 homeIconPosition = homeIconPosition, onHomeIconPosition = { homeIconPosition = it; prefs.edit().putInt("home_icon_position", it).apply() },
-                homeFontSize = homeFontSize, onHomeFontSize = { homeFontSize = it; prefs.edit().putInt("home_font_size", it).apply() },
-                homeIconSize = homeIconSize, onHomeIconSize = { homeIconSize = it; prefs.edit().putInt("home_icon_size", it).apply() },
+                homeFontSize = homeFontSize, onHomeFontSize = { homeFontSize = it; prefs.edit().putInt("list_font_size", it).apply() },
+                homeIconSize = homeIconSize, onHomeIconSize = { homeIconSize = it; prefs.edit().putInt("list_icon_size", it).apply() },
                 onDesktopKenBurns = { enabled -> desktopKenBurns = enabled; prefs.edit().putBoolean("desktop_ken_burns_enabled", enabled).apply() },
                 onDesktopKenBurnsSpeed = { speed -> desktopKenBurnsSpeed = speed; prefs.edit().putFloat("desktop_ken_burns_speed", speed).apply() },
                 onDesktopKenBurnsZoom = { zoom -> desktopKenBurnsZoom = zoom; prefs.edit().putFloat("desktop_ken_burns_zoom", zoom).apply() },
@@ -1061,13 +1159,15 @@ private fun SettingsScreen(iconMode: Int, removeIconBackground: Boolean, fontCho
                             item { SettingsGlassRow("Typography", fonts[fontChoice.coerceIn(fonts.indices)], "Change the system typeface", "Aa", onClick = { choiceDialog = SettingsChoice("Typography", fonts, fontChoice, onFont) }) }
                         }
                         1 -> {
-                            item { SettingsGlassRow("Layout", if (homeLayout == 0) "Dock" else "List", "Choose the Home app presentation", "▤", onClick = { choiceDialog = SettingsChoice("Home layout", listOf("Dock", "List"), homeLayout, onHomeLayout) }) }
-                            item { SettingsGlassRow("Position", if (homeSide == 0) "Left" else "Right", "Place the vertical app panel on either side", "↔", onClick = { choiceDialog = SettingsChoice("Home position", listOf("Left", "Right"), homeSide, onHomeSide) }) }
+                            item { SettingsGlassRow("Layout", if (homeLayout == 0) "Dock" else "List", "Dock: frosted glass bar at the bottom · List: big type on the wallpaper", "▤", onClick = { choiceDialog = SettingsChoice("Home layout", listOf("Dock", "List"), homeLayout, onHomeLayout) }) }
+                            if (homeLayout == 1) {
+                            item { SettingsGlassRow("Position", if (homeSide == 0) "Left" else "Right", "Place the app list on either side", "↔", onClick = { choiceDialog = SettingsChoice("Home position", listOf("Left", "Right"), homeSide, onHomeSide) }) }
                             item { SettingsGlassRow("Content", listOf("Icons only", "Icons and text", "Text only")[homeContentMode], "Choose what each app entry displays", "◈", onClick = { choiceDialog = SettingsChoice("Home content", listOf("Icons only", "Icons and text", "Text only"), homeContentMode, onHomeContentMode) }) }
                             item { SettingsGlassRow("Icon position", if (homeIconPosition == 0) "Left / Top" else "Right / Bottom", "Choose the icon placement relative to its label", "⇄", onClick = { choiceDialog = SettingsChoice("Home icon position", listOf("Left / Top", "Right / Bottom"), homeIconPosition, onHomeIconPosition) }) }
-                            item { SettingsGlassRow("Font size", "$homeFontSize sp", "Set the app label size", "Aa", onClick = { val v = listOf(12, 14, 16, 18, 20, 22, 24, 26, 28); choiceDialog = SettingsChoice("Home font size", v.map { "$it sp" }, v.indexOf(homeFontSize).coerceAtLeast(0)) { onHomeFontSize(v[it]) } }) }
+                            item { SettingsGlassRow("Font size", "$homeFontSize sp", "Set the app label size", "Aa", onClick = { val v = listOf(24, 28, 32, 36, 40, 44, 48, 56, 64); choiceDialog = SettingsChoice("Home font size", v.map { "$it sp" }, v.indexOf(homeFontSize).coerceAtLeast(0)) { onHomeFontSize(v[it]) } }) }
                             item { SettingsGlassRow("Font family", fonts[fontChoice.coerceIn(fonts.indices)], "Change the Home app label typeface", "Aa", onClick = { choiceDialog = SettingsChoice("Typography", fonts, fontChoice, onFont) }) }
-                            item { SettingsGlassRow("Icon size", "$homeIconSize dp", "Adjust the app icon dimensions", "▣", onClick = { val v = listOf(24, 28, 32, 36, 42, 48, 56, 64, 72); choiceDialog = SettingsChoice("Home icon size", v.map { "$it dp" }, v.indexOf(homeIconSize).coerceAtLeast(0)) { onHomeIconSize(v[it]) } }) }
+                            item { SettingsGlassRow("Icon size", "$homeIconSize dp", "Adjust the app icon dimensions", "▣", onClick = { val v = listOf(20, 24, 28, 32, 36, 42, 48, 56, 64); choiceDialog = SettingsChoice("Home icon size", v.map { "$it dp" }, v.indexOf(homeIconSize).coerceAtLeast(0)) { onHomeIconSize(v[it]) } }) }
+                            }
                         }
                         2 -> {
                             item { SettingsGlassRow("Icon style", iconModes[iconMode.coerceIn(iconModes.indices)], "Choose how app icons look", "◈", onClick = { choiceDialog = SettingsChoice("Icon style", iconModes, iconMode, onIconMode) }) }
@@ -1200,7 +1300,7 @@ private fun SettingRow(title: String, value: String, hint: String, onClick: () -
 }
 
 @Composable
-private fun HomeClock(font: FontFamily, showWeather: Boolean, weather: WeatherInfo?) {
+private fun HomeClock(font: FontFamily, showWeather: Boolean, weather: WeatherInfo?, large: Boolean = false, alignEnd: Boolean = false) {
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     // Recomposes once per minute and only this small subtree, never the whole Home screen / app list.
     LaunchedEffect(Unit) {
@@ -1209,8 +1309,8 @@ private fun HomeClock(font: FontFamily, showWeather: Boolean, weather: WeatherIn
             delay(60_000L - (now.second * 1000L + now.nano / 1_000_000L) + 30L)
         }
     }
-    Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(now.format(DateTimeFormatter.ofPattern("H:mm")), color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.Light, fontFamily = font)
+    Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start) {
+        Text(now.format(DateTimeFormatter.ofPattern("H:mm")), color = Color.White, fontSize = if (large) 44.sp else 36.sp, fontWeight = if (large) FontWeight.Medium else FontWeight.Light, fontFamily = font)
         if (showWeather) {
             if (weather != null) WeatherChip(weather)
             else Text("Weather unavailable · retrying", color = Color.White.copy(alpha = .65f), fontSize = 13.sp)
@@ -1253,6 +1353,154 @@ private fun HomeWallpaper(url: String, kenBurns: Boolean, speed: Float, zoom: Fl
         },
         contentScale = ContentScale.Crop
     )
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun ListAppEntry(
+    app: InstalledTvApp, side: Int, contentMode: Int, iconPosition: Int, iconSize: Int, fontSize: Int,
+    iconMode: Int, removeIconBackground: Boolean, font: FontFamily, wiggle: Boolean, isMoving: Boolean,
+    onClick: () -> Unit, onLongPress: () -> Unit, onMove: (Int) -> Unit, onFocused: () -> Unit
+) {
+    val bitmap = rememberAppIcon(app, removeIconBackground, 160)
+    var focused by remember { mutableStateOf(false) }
+    val focusScale by animateFloatAsState(if (focused) 1.04f else 1f, animationSpec = spring(dampingRatio = .78f, stiffness = 420f), label = "list-focus-scale")
+    val glow by animateFloatAsState(if (focused || isMoving) 1f else 0f, animationSpec = tween(170), label = "list-focus-glow")
+    val textAlpha by animateFloatAsState(if (focused || isMoving) 1f else .78f, animationSpec = tween(170), label = "list-text-alpha")
+    val accent = LocalAmberPalette.current.accent
+    val keyScope = rememberCoroutineScope()
+    var longPressJob by remember { mutableStateOf<Job?>(null) }
+    var longPressTriggered by remember { mutableStateOf(false) }
+    var suppressNextOkKeyUp by remember { mutableStateOf(false) }
+    val showIcon = contentMode != 2
+    val showText = contentMode != 0
+    val shape = RoundedCornerShape(28.dp)
+    val rowHeight = maxOf(fontSize * 1.9f, iconSize + 26f).dp
+    TvSurface(
+        onClick = {
+            // OK is handled in onPreviewKeyEvent so a held OK can open the Move/Remove bubble.
+        },
+        modifier = Modifier.fillMaxWidth().height(rowHeight)
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+            .graphicsLayer {
+                scaleX = focusScale; scaleY = focusScale
+                transformOrigin = TransformOrigin(if (side == 0) 0f else 1f, .5f)
+            }
+            .drawBehind {
+                drawRoundRect(Color.White.copy(alpha = .13f * glow), cornerRadius = androidx.compose.ui.geometry.CornerRadius(28.dp.toPx()))
+            }
+            .then(if (isMoving) Modifier.border(1.5.dp, accent, shape) else Modifier)
+            .onPreviewKeyEvent { event ->
+                val isOkKey = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                if (isOkKey && event.type == KeyEventType.KeyUp && suppressNextOkKeyUp) {
+                    suppressNextOkKeyUp = false
+                    true
+                } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                    onMove(-1); true
+                } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                    onMove(1); true
+                } else if (isMoving && event.type == KeyEventType.KeyDown && isOkKey) {
+                    suppressNextOkKeyUp = true
+                    onClick()
+                    true
+                } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyDown) {
+                    if (longPressJob == null && !longPressTriggered) {
+                        longPressJob = keyScope.launch {
+                            delay(650)
+                            longPressTriggered = true
+                            longPressJob = null
+                        }
+                    }
+                    true
+                } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyUp) {
+                    longPressJob?.cancel()
+                    longPressJob = null
+                    if (longPressTriggered) {
+                        longPressTriggered = false
+                        onLongPress()
+                    } else {
+                        onClick()
+                    }
+                    true
+                } else false
+            },
+        shape = ClickableSurfaceDefaults.shape(shape),
+        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (side == 0) Arrangement.Start else Arrangement.End
+        ) {
+            val iconContent = @Composable {
+                if (showIcon) Image(
+                    bitmap, app.label,
+                    Modifier.size(iconSize.dp).clip(RoundedCornerShape(iconSize.dp * .22f)),
+                    contentScale = ContentScale.Fit,
+                    colorFilter = if (iconMode == 1 || (iconMode == 2 && !focused))
+                        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null
+                )
+            }
+            val titleContent = @Composable {
+                if (showText) Text(
+                    app.label, color = Color.White.copy(alpha = textAlpha), fontSize = fontSize.sp,
+                    fontWeight = FontWeight.Medium, letterSpacing = (-0.5).sp, fontFamily = font, maxLines = 1
+                )
+            }
+            if (iconPosition == 0) {
+                iconContent(); if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp)); titleContent()
+            } else {
+                titleContent(); if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp)); iconContent()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun ListAddEntry(side: Int, fontSize: Int, onClick: () -> Unit, onFocused: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    TvSurface(
+        onClick,
+        Modifier.fillMaxWidth().height((fontSize * 1.5f).dp)
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+            .liquidFocusScale(1.03f),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(24.dp)),
+        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color(0x22FFFFFF)),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (side == 0) Arrangement.Start else Arrangement.End
+        ) {
+            Text("+", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .7f).sp, fontWeight = FontWeight.Light)
+            Spacer(Modifier.width(14.dp))
+            Text("Add app", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .5f).sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun HomeTextButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val tint = Color.White.copy(alpha = if (focused) 1f else .78f)
+    TvSurface(
+        onClick,
+        Modifier.onFocusChanged { focused = it.isFocused }.liquidFocusScale(1.06f),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
+        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color(0x26FFFFFF)),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
+    ) {
+        Row(
+            Modifier.border(1.dp, if (focused) Color(0x66FFFFFF) else Color.Transparent, RoundedCornerShape(50)).padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(label, color = tint, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Icon(icon, label, tint = tint, modifier = Modifier.size(20.dp))
+        }
+    }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)

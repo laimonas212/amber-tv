@@ -64,6 +64,30 @@ internal class SmoothListScroller(private val state: LazyListState, private val 
         retarget(itemCenter - viewportCenter)
     }
 
+    /**
+     * Gentle follow: leaves the list alone while the focused item stays inside the middle [zone] of the
+     * viewport, and only glides by the minimum needed once it drifts outside. Holding a D-pad key
+     * therefore produces one continuous glide instead of a series of jumps.
+     */
+    fun follow(key: Any, fallbackIndex: Int, zone: Float) {
+        val info = state.layoutInfo
+        val items = info.visibleItemsInfo
+        if (items.isEmpty()) return
+        val exact = items.firstOrNull { it.key == key }
+        val first = items.first()
+        val pitch = if (items.size >= 2) (items[1].offset - first.offset).toFloat() else first.size.toFloat()
+        val itemCenter = if (exact != null) {
+            exact.offset + exact.size / 2f
+        } else {
+            first.offset + (fallbackIndex - first.index) * pitch + first.size / 2f
+        }
+        val half = (info.viewportEndOffset - info.viewportStartOffset) / 2f
+        val fromCenter = itemCenter - (info.viewportStartOffset + half)
+        val limit = half * zone
+        if (abs(fromCenter) <= limit) return
+        retarget(fromCenter - (if (fromCenter > 0f) limit else -limit))
+    }
+
     private fun retarget(distance: Float) {
         remaining = distance // replace, don't add: the distance is measured from where the list is right now
         if (job?.isActive != true) job = scope.launch { run() }
