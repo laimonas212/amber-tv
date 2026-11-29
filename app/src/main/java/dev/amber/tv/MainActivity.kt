@@ -105,6 +105,9 @@ import androidx.tv.material3.MaterialTheme as TvMaterialTheme
 import androidx.tv.material3.Surface as TvSurface
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import coil.request.ImageRequest
+import androidx.compose.animation.core.LinearEasing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -241,7 +244,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { Material3Theme { TvMaterialTheme { AmberHome() } } }
+        setContent { Material3Theme { TvMaterialTheme { ProvideSmoothFocusScrolling { AmberHome() } } } }
     }
 
     override fun onResume() {
@@ -551,6 +554,12 @@ private fun AmberHome() {
     var dockFocusedIndex by remember { mutableIntStateOf(-1) }
     var dockScrollJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
+    val homeScroller = remember(homeListState) { SmoothListScroller(homeListState, scope) }
+    SideEffect {
+        // Bounce intensity 0 = critically damped (pure glide); higher values allow overshoot.
+        homeScroller.dampingRatio = (1f - 0.22f * dockBounceIntensity).coerceIn(0.5f, 1f)
+        homeScroller.stiffness = 420f
+    }
     var weather by remember { mutableStateOf<WeatherInfo?>(null) }
     var wakeRefreshTick by remember { mutableIntStateOf(0) }
     // Android TV's POWER button usually suspends the display without killing this process.
@@ -589,7 +598,6 @@ private fun AmberHome() {
             runCatching { loadInstalledIconPacks(context.packageManager) }.getOrDefault(emptyList())
         }
     }
-    var now by remember { mutableStateOf(LocalDateTime.now()) }
     var splashVisible by remember { mutableStateOf(true) }
     fun saveDock(value: List<String>) { dock = value; prefs.edit().putString(KEY_DOCK, value.joinToString("|")).apply() }
     fun moveDockItem(index: Int, delta: Int) { val target = index + delta; if (target in dock.indices) { val next = dock.toMutableList(); val item = next.removeAt(index); next.add(target, item); saveDock(next) } }
@@ -598,15 +606,6 @@ private fun AmberHome() {
     }
     BackHandler(showAddDockDialog || dockActionPackage != null || movingDockPackage != null || screen != Screen.HOME || dockWiggle) {
         when { showAddDockDialog -> showAddDockDialog = false; dockActionPackage != null -> dockActionPackage = null; movingDockPackage != null -> movingDockPackage = null; dockWiggle -> dockWiggle = false; else -> screen = if (screen == Screen.MANAGE_DOCK) Screen.SETTINGS else Screen.HOME }
-    }
-    // Keep the Home clock live; switching back from Settings updates it immediately.
-    LaunchedEffect(screen) {
-        if (screen == Screen.HOME) {
-            while (true) {
-                now = LocalDateTime.now()
-                delay(1000L)
-            }
-        }
     }
     // Retry weather more frequently after failures; use a longer interval once it works.
     LaunchedEffect(showWeather, wakeRefreshTick) {
@@ -647,16 +646,9 @@ private fun AmberHome() {
     val font = when (fontChoice) { 1 -> FontFamily.Serif; 2 -> FontFamily.Monospace; else -> FontFamily.SansSerif }
 
     CompositionLocalProvider(LocalAmberPalette provides AmberPalette(glassSurface, glassFocus, accentColors[accentChoice], if (themeMode == 1) Color.White.copy(alpha = .9f) else Color.White.copy(alpha = .38f), if (themeMode == 1) Color(0xFF17232C) else Color.White, if (themeMode == 1) Color(0xFF52616A) else Color.White.copy(alpha = .58f))) {
-    val desktopMotion = rememberInfiniteTransition(label = "desktop-wallpaper-motion")
-    val desktopMotionProgress by desktopMotion.animateFloat(initialValue = 0f, targetValue = 1f, animationSpec = infiniteRepeatable(animation = tween(durationMillis = (45_000f / desktopKenBurnsSpeed).toInt().coerceIn(20_000, 120_000), easing = androidx.compose.animation.core.LinearEasing), repeatMode = RepeatMode.Reverse), label = "desktop-wallpaper-progress")
     Box(Modifier.fillMaxSize().background(surfaceColors[surfaceChoice])) {
         wallpaperItems.getOrNull(wallpaperChoice)?.let { wallpaper ->
-            AsyncImage(wallpaper.url, null, Modifier.fillMaxSize().graphicsLayer {
-                val scale = if (desktopKenBurns) 1f + (desktopKenBurnsZoom - 1f) * desktopMotionProgress else 1f
-                scaleX = scale; scaleY = scale
-                translationX = if (desktopKenBurns) size.width * .006f * desktopMotionProgress else 0f
-                translationY = if (desktopKenBurns) -size.height * .004f * desktopMotionProgress else 0f
-            }, contentScale = ContentScale.Crop)
+            HomeWallpaper(wallpaper.url, desktopKenBurns, desktopKenBurnsSpeed, desktopKenBurnsZoom) { homeScroller.isMoving.value }
         }
         AnimatedContent(
             targetState = screen,
@@ -670,10 +662,7 @@ private fun AmberHome() {
             Screen.HOME -> {
                 Box(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().padding(start = 72.dp, end = 76.dp, top = 24.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(now.format(DateTimeFormatter.ofPattern("H:mm")), color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.Light, fontFamily = font)
-                            if (showWeather) { if (weather != null) WeatherChip(weather!!) else Text("Weather unavailable · retrying", color = Color.White.copy(alpha = .65f), fontSize = 13.sp) }
-                        }
+                        HomeClock(font, showWeather, weather)
                         Row(Modifier.padding(horizontal = 4.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             ProfileHeaderButton { showProfiles = true }
                             HeaderButton(Icons.Default.Apps, "All apps") { screen = Screen.ALL_APPS }
@@ -690,6 +679,7 @@ private fun AmberHome() {
                         .background(Brush.verticalGradient(listOf(LocalAmberPalette.current.surface.copy(alpha = .46f), LocalAmberPalette.current.surface.copy(alpha = .78f))))
                         .border(1.dp, Color.White.copy(alpha = .16f), panelShape)
                     ) {
+                        WithoutAutoBringIntoView {
                         LazyColumn(state = homeListState, modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 12.dp)
                             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                             .drawWithContent { drawContent(); drawRect(brush = Brush.verticalGradient(0f to Color.Transparent, .07f to Color.White, .93f to Color.White, 1f to Color.Transparent), blendMode = BlendMode.DstIn) },
@@ -699,13 +689,35 @@ private fun AmberHome() {
                         ) {
                             items(homeApps, key = { it.packageName }) { app ->
                                 val index = dock.indexOf(app.packageName)
-                                HomeAppEntry(app, homeLayout, homeContentMode, homeIconPosition, homeIconSize, homeFontSize, iconMode, removeIconBackground, font,
-                                    onClick = { launch(app) },
-                                    onFocused = { scope.launch { homeListState.animateScrollToItem(index); if (homeLayout == 0 && dockBounceIntensity > 0f) { dockLiquid.snapTo(.22f * dockBounceIntensity); dockLiquid.animateTo(0f, spring(dampingRatio = .62f, stiffness = 230f)) } } },
-                                    onLongPress = { dockActionPackage = app.packageName },
-                                    onMove = { delta -> moveDockItem(index, delta) })
+                                val lazyIndex = homeApps.indexOfFirst { it.packageName == app.packageName }
+                                Box(Modifier.fillMaxWidth().graphicsLayer {
+                                    // Liquid list: soft fisheye toward the middle + a velocity stretch while gliding.
+                                    val info = homeListState.layoutInfo
+                                    val self = info.visibleItemsInfo.firstOrNull { it.key == app.packageName }
+                                    if (self != null) {
+                                        val half = (info.viewportEndOffset - info.viewportStartOffset) / 2f
+                                        val center = info.viewportStartOffset + half
+                                        val n = if (half > 0f) ((self.offset + self.size / 2f - center) / half).coerceIn(-1f, 1f) else 0f
+                                        val near = 1f - abs(n)
+                                        val base = 0.955f + 0.045f * near * near
+                                        val stretch = abs(homeScroller.stretch.floatValue) * dockBounceIntensity * 0.045f
+                                        scaleY = base * (1f + stretch)
+                                        scaleX = base * (1f - stretch * 0.6f)
+                                    }
+                                }) {
+                                    HomeAppEntry(app, homeLayout, homeContentMode, homeIconPosition, homeIconSize, homeFontSize, iconMode, removeIconBackground, font,
+                                        onClick = { launch(app) },
+                                        onFocused = { homeScroller.centerOn(app.packageName, lazyIndex) },
+                                        onLongPress = { dockActionPackage = app.packageName },
+                                        onMove = { delta -> moveDockItem(index, delta) })
+                                }
                             }
-                            item(key = "home_add_app") { AddDockButton { showAddDockDialog = true } }
+                            item(key = "home_add_app") {
+                                Box(Modifier.onFocusChanged { if (it.hasFocus) homeScroller.centerOn("home_add_app", homeApps.size) }) {
+                                    AddDockButton { showAddDockDialog = true }
+                                }
+                            }
+                        }
                         }
                     }
                 }
@@ -1185,6 +1197,62 @@ private fun SettingRow(title: String, value: String, hint: String, onClick: () -
             Text(value, color = Color.White, fontSize = 16.sp)
         }
     }
+}
+
+@Composable
+private fun HomeClock(font: FontFamily, showWeather: Boolean, weather: WeatherInfo?) {
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    // Recomposes once per minute and only this small subtree, never the whole Home screen / app list.
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = LocalDateTime.now()
+            delay(60_000L - (now.second * 1000L + now.nano / 1_000_000L) + 30L)
+        }
+    }
+    Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(now.format(DateTimeFormatter.ofPattern("H:mm")), color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.Light, fontFamily = font)
+        if (showWeather) {
+            if (weather != null) WeatherChip(weather)
+            else Text("Weather unavailable · retrying", color = Color.White.copy(alpha = .65f), fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun HomeWallpaper(url: String, kenBurns: Boolean, speed: Float, zoom: Float, paused: () -> Boolean) {
+    val context = LocalContext.current
+    val request = remember(url) { ImageRequest.Builder(context).data(url).crossfade(450).build() }
+    val progress = remember { Animatable(0f) }
+    val goingForward = remember { booleanArrayOf(true) }
+    // Ken Burns only runs when enabled, and freezes while the Home list is scrolling so the GPU
+    // can spend every frame on the list instead of the background.
+    LaunchedEffect(kenBurns, speed) {
+        if (!kenBurns) { progress.snapTo(0f); return@LaunchedEffect }
+        val fullDuration = (45_000f / speed).toInt().coerceIn(20_000, 120_000)
+        snapshotFlow { paused() }.collectLatest { isPaused ->
+            if (!isPaused) {
+                while (true) {
+                    val target = if (goingForward[0]) 1f else 0f
+                    val distance = abs(target - progress.value)
+                    progress.animateTo(target, tween((fullDuration * distance).toInt().coerceAtLeast(1), easing = LinearEasing))
+                    goingForward[0] = !goingForward[0]
+                }
+            }
+        }
+    }
+    AsyncImage(
+        model = request, contentDescription = null,
+        modifier = Modifier.fillMaxSize().graphicsLayer {
+            if (kenBurns) {
+                val p = progress.value
+                val scale = 1f + (zoom - 1f) * p
+                scaleX = scale; scaleY = scale
+                translationX = size.width * .006f * p
+                translationY = -size.height * .004f * p
+            }
+        },
+        contentScale = ContentScale.Crop
+    )
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
