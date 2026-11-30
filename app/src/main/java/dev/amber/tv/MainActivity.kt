@@ -758,6 +758,9 @@ private fun WeatherCityDialog(cities:List<WeatherCity>,selected:Int,onSelect:(In
         WeatherCity("Paris",48.8566,2.3522,"Europe/Paris"),WeatherCity("New York",40.7128,-74.006,"America/New_York"),
         WeatherCity("Antalya",36.8969,30.7133,"Europe/Istanbul"),WeatherCity("Limassol",34.7071,33.0226,"Asia/Nicosia"))
     var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf(options) }
+    var searching by remember { mutableStateOf(false) }
+    val scope=rememberCoroutineScope()
     Dialog(onDismissRequest=onClose) {
         Column(Modifier.width(550.dp).clip(RoundedCornerShape(26.dp)).background(Color(0xF21A252E)).border(1.dp,Color.White.copy(alpha=.16f),RoundedCornerShape(26.dp)).padding(24.dp),
             verticalArrangement=Arrangement.spacedBy(11.dp)) {
@@ -770,13 +773,18 @@ private fun WeatherCityDialog(cities:List<WeatherCity>,selected:Int,onSelect:(In
                     if(cities.size>1) WeatherAction("REMOVE") { onRemove(i) }
                 }
             }
-            OutlinedTextField(value=query,onValueChange={query=it},label={Text("Find a city",color=Color.White.copy(alpha=.7f))},singleLine=true)
-            Column(Modifier.heightIn(max=180.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                options.filter { query.isBlank() || it.name.contains(query,true) }.filter { c -> cities.none { it.name.equals(c.name,true) } }.forEach { c ->
-                    WeatherAction("+  \${c.name}") { onAdd(c) }
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value=query,onValueChange={query=it},label={Text("Search any city",color=Color.White.copy(alpha=.7f))},singleLine=true,modifier=Modifier.weight(1f))
+                WeatherAction(if(searching) "…" else "SEARCH") {
+                    if(query.isNotBlank()) scope.launch { searching=true; results=geocodeWeatherCities(query); searching=false }
                 }
             }
-            Text("Add a city from the starter list. Custom coordinates and live geocoding can be added later.",color=Color.White.copy(alpha=.45f),fontSize=10.sp)
+            LazyColumn(Modifier.heightIn(max=180.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                items(results.filter { c -> cities.none { it.name.equals(c.name,true) } },key={it.name+it.latitude}) { c ->
+                    WeatherAction("+  " + c.name) { onAdd(c) }
+                }
+            }
+            if(results.isEmpty() && !searching) Text("No matching city. Try another spelling.",color=Color.White.copy(alpha=.55f),fontSize=11.sp)
         }
     }
 }
@@ -951,8 +959,16 @@ private fun AmberHome() {
         AnimatedContent(
             targetState = screen,
             transitionSpec = {
-                (fadeIn(tween(260, easing = FastOutSlowInEasing)) + scaleIn(initialScale = .94f, animationSpec = spring(dampingRatio = .72f, stiffness = 260f))) togetherWith
-                    (fadeOut(tween(160)) + scaleOut(targetScale = 1.03f, animationSpec = tween(200, easing = FastOutSlowInEasing)))
+                if (targetState == Screen.WEATHER) {
+                    (slideInHorizontally(initialOffsetX = { -it }, animationSpec = tween(420, easing = FastOutSlowInEasing)) + fadeIn(tween(300))) togetherWith
+                        (slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(380, easing = FastOutSlowInEasing)) + fadeOut(tween(260)))
+                } else if (initialState == Screen.WEATHER) {
+                    (slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(420, easing = FastOutSlowInEasing)) + fadeIn(tween(300))) togetherWith
+                        (slideOutHorizontally(targetOffsetX = { -it }, animationSpec = tween(380, easing = FastOutSlowInEasing)) + fadeOut(tween(260)))
+                } else {
+                    (fadeIn(tween(260, easing = FastOutSlowInEasing)) + scaleIn(initialScale = .94f, animationSpec = spring(dampingRatio = .72f, stiffness = 260f))) togetherWith
+                        (fadeOut(tween(160)) + scaleOut(targetScale = 1.03f, animationSpec = tween(200, easing = FastOutSlowInEasing)))
+                }
             },
             label = "amber-screen-transition"
         ) { activeScreen ->
