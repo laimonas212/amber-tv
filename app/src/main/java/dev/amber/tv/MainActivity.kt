@@ -602,9 +602,12 @@ private fun WeatherChip(info: WeatherInfo) {
     Text(icon + "  " + info.temperature + "°  Vilnius", color = Color.White.copy(alpha = .9f), fontSize = 16.sp, fontWeight = FontWeight.Light)
 }
 
+@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun WeatherAction(label:String,onClick:()->Unit) {
-    TvSurface(onClick=onClick,shape=ClickableSurfaceDefaults.shape(RoundedCornerShape(18.dp)),
+private fun WeatherAction(label:String,onClick:()->Unit,onRight:(()->Unit)?=null) {
+    TvSurface(onClick=onClick,modifier=Modifier.onPreviewKeyEvent { event ->
+        if(onRight!=null && event.type==KeyEventType.KeyDown && event.key==Key.DirectionRight) { onRight(); true } else false
+    },shape=ClickableSurfaceDefaults.shape(RoundedCornerShape(18.dp)),
         colors=ClickableSurfaceDefaults.colors(containerColor=Color.White.copy(alpha=.09f),focusedContainerColor=Color.White.copy(alpha=.23f))) {
         Text(label,color=Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(horizontal=15.dp,vertical=11.dp))
     }
@@ -619,6 +622,7 @@ private fun WeatherStat(label:String,value:String,glyph:String) {
 }
 
 @Composable
+@OptIn(ExperimentalTvMaterial3Api::class)
 private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:Int,onTab:(Int)->Unit,onCities:()->Unit,
     backgroundMode:Int,onBackgroundMode:(Int)->Unit,onBack:()->Unit) {
     var now by remember { mutableStateOf(LocalDateTime.now()) }
@@ -634,7 +638,7 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
                 }
             }
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                WeatherAction("⌖  CITIES",onCities)
+                WeatherAction("⌖  CITIES",onCities,onRight=onBack)
                 WeatherAction("←  HOME",onBack)
             }
         }
