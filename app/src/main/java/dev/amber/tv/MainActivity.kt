@@ -149,6 +149,8 @@ private const val KEY_MONO = "monochrome_icons"
 private const val KEY_ICON_MODE = "icon_display_mode"
 private const val KEY_ICON_NO_BG = "icon_no_adaptive_background"
 private const val KEY_ICON_PACK = "icon_pack_package"
+// Built-in virtual icon pack: every app icon rendered without its background.
+private const val BUILTIN_CLEAR_PACK = "amber.builtin.clear"
 private const val KEY_FONT = "font_choice"
 private const val KEY_WALLPAPER = "wallpaper_choice"
 private const val KEY_WALLPAPER_ID = "wallpaper_choice_id"
@@ -304,7 +306,7 @@ private fun currentIconPack(context: Context): String {
 }
 
 private fun themedAppIcon(context: Context, app: InstalledTvApp): Drawable? {
-    val pack = currentIconPack(context).takeIf { it.isNotBlank() } ?: return null
+    val pack = currentIconPack(context).takeIf { it.isNotBlank() && it != BUILTIN_CLEAR_PACK } ?: return null
     return runCatching {
         val res = context.packageManager.getResourcesForApplication(pack)
         val entries = iconPackEntries.getOrPut(pack) {
@@ -321,18 +323,32 @@ private fun themedAppIcon(context: Context, app: InstalledTvApp): Drawable? {
     }.getOrNull()
 }
 private fun appIconBitmap(context: Context, app: InstalledTvApp, removeAdaptiveBackground: Boolean, size: Int = 160): Bitmap {
+    val clearPack = currentIconPack(context) == BUILTIN_CLEAR_PACK
+    val strip = removeAdaptiveBackground || clearPack
     val baseDrawable = themedAppIcon(context, app) ?: app.icon
     // Draw from a private copy so background icon rendering never races with other screens sharing the Drawable.
     val drawable = baseDrawable.constantState?.newDrawable()?.mutate() ?: baseDrawable
-    val iconDrawable = if (removeAdaptiveBackground && drawable is AdaptiveIconDrawable) drawable.foreground else drawable
     val sourceSize = size * 2
-    val source = Bitmap.createBitmap(sourceSize, sourceSize, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(source)
-    iconDrawable.setBounds(0, 0, sourceSize, sourceSize)
-    iconDrawable.draw(canvas)
-    if (!removeAdaptiveBackground) return Bitmap.createScaledBitmap(source, size, size, true)
+    fun render(d: Drawable): Bitmap {
+        val bmp = Bitmap.createBitmap(sourceSize, sourceSize, Bitmap.Config.ARGB_8888)
+        d.setBounds(0, 0, sourceSize, sourceSize)
+        d.draw(Canvas(bmp))
+        return bmp
+    }
+    val foreground = (drawable as? AdaptiveIconDrawable)?.foreground
+    var source = render(if (strip && foreground != null) foreground else drawable)
+    if (!strip) return Bitmap.createScaledBitmap(source, size, size, true)
     val pixels = IntArray(sourceSize * sourceSize)
     source.getPixels(pixels, 0, sourceSize, 0, 0, sourceSize, sourceSize)
+    // A few adaptive icons ship an empty foreground layer: fall back to the complete icon.
+    if (foreground != null && pixels.none { (it ushr 24) > 12 }) {
+        source = render(drawable)
+        source.getPixels(pixels, 0, sourceSize, 0, 0, sourceSize, sourceSize)
+    }
+    // Legacy (non-adaptive) icons carry a flat background inside the bitmap itself: key it out.
+    if (clearPack && foreground == null && stripFlatBackground(pixels, sourceSize, sourceSize)) {
+        source.setPixels(pixels, 0, sourceSize, 0, 0, sourceSize, sourceSize)
+    }
     var left=sourceSize; var top=sourceSize; var right=-1; var bottom=-1
     for (y in 0 until sourceSize) for (x in 0 until sourceSize) if ((pixels[y*sourceSize+x] ushr 24)>12) {
         if(x<left) left=x; if(x>right) right=x; if(y<top) top=y; if(y>bottom) bottom=y
@@ -349,6 +365,69 @@ private fun appIconBitmap(context: Context, app: InstalledTvApp, removeAdaptiveB
     val dest=android.graphics.Rect((size-width)/2,(size-height)/2,(size+width)/2,(size+height)/2)
     outCanvas.drawBitmap(cropped,null,dest,android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG))
     return output
+}
+
+/**
+ * Removes the flat background of a legacy (non-adaptive) icon in place.
+ * The background colour is sampled from a ring just inside the icon's opaque bounds, then flood-filled
+ * from there, so the glyph in the middle survives. Returns false (pixels untouched) when the icon has no
+ * clear flat background, or when removing it would erase the glyph as well, so the original icon is kept.
+ */
+private fun stripFlatBackground(px: IntArray, w: Int, h: Int): Boolean {
+    var left = w; var top = h; var right = -1; var bottom = -1
+    var opaque = 0
+    for (y in 0 until h) for (x in 0 until w) if ((px[y * w + x] ushr 24) > 200) {
+        opaque++
+        if (x < left) left = x; if (x > right) right = x
+        if (y < top) top = y; if (y > bottom) bottom = y
+    }
+    if (opaque < 64 || right - left < 8 || bottom - top < 8) return false
+    val inset = (minOf(right - left, bottom - top) * 0.035f).toInt().coerceAtLeast(2)
+    val l = left + inset; val r = right - inset; val t = top + inset; val b = bottom - inset
+    if (r <= l || b <= t) return false
+    val seeds = ArrayList<Int>()
+    fun addSeed(x: Int, y: Int) { val i = y * w + x; if ((px[i] ushr 24) > 200) seeds.add(i) }
+    var sx = l
+    while (sx <= r) { addSeed(sx, t); addSeed(sx, b); sx += 3 }
+    var sy = t
+    while (sy <= b) { addSeed(l, sy); addSeed(r, sy); sy += 3 }
+    if (seeds.size < 12) return false
+    var sumR = 0L; var sumG = 0L; var sumB = 0L
+    for (i in seeds) { sumR += (px[i] shr 16) and 0xFF; sumG += (px[i] shr 8) and 0xFF; sumB += px[i] and 0xFF }
+    val mr = (sumR / seeds.size).toInt(); val mg = (sumG / seeds.size).toInt(); val mb = (sumB / seeds.size).toInt()
+    fun dist(c: Int) = abs(((c shr 16) and 0xFF) - mr) + abs(((c shr 8) and 0xFF) - mg) + abs((c and 0xFF) - mb)
+    if (seeds.count { dist(px[it]) < 60 } < seeds.size * 0.7f) return false // no single flat colour -> leave it alone
+    val removed = BooleanArray(w * h)
+    val queue = IntArray(w * h)
+    var head = 0
+    var tail = 0
+    for (i in seeds) if (dist(px[i]) < 60 && !removed[i]) { removed[i] = true; queue[tail++] = i }
+    fun tryAdd(j: Int) {
+        if (!removed[j] && (px[j] ushr 24) > 40 && dist(px[j]) < 90) { removed[j] = true; queue[tail++] = j }
+    }
+    while (head < tail) {
+        val i = queue[head++]
+        val cx = i % w
+        val cy = i / w
+        if (cx > 0) tryAdd(i - 1)
+        if (cx < w - 1) tryAdd(i + 1)
+        if (cy > 0) tryAdd(i - w)
+        if (cy < h - 1) tryAdd(i + w)
+    }
+    // Enclosed counters (inside letters such as "O") are not reachable from the edge: key out near-identical colours too.
+    for (i in px.indices) if (!removed[i] && (px[i] ushr 24) > 40 && dist(px[i]) < 40) removed[i] = true
+    var removedCount = 0
+    for (i in px.indices) if (removed[i] && (px[i] ushr 24) > 40) removedCount++
+    if (removedCount < opaque * 0.10f || opaque - removedCount < opaque * 0.015f) return false
+    for (i in px.indices) if (removed[i]) px[i] = 0
+    // Soften the edge where the background was cut away, so no hard halo is left around the glyph.
+    for (y in 1 until h - 1) for (x in 1 until w - 1) {
+        val i = y * w + x
+        if (!removed[i] && (px[i] ushr 24) > 0 && (removed[i - 1] || removed[i + 1] || removed[i - w] || removed[i + w])) {
+            px[i] = (((px[i] ushr 24) / 2) shl 24) or (px[i] and 0xFFFFFF)
+        }
+    }
+    return true
 }
 // ---------------------------------------------------------------------------------------------
 // Icon cache + async icon rendering: app icons are rendered off the main thread and cached, so the
@@ -827,7 +906,7 @@ private fun AmberHome() {
                 onSurface = { surfaceChoice = it; prefs.edit().putInt(KEY_SURFACE, surfaceChoice).apply() },
                 onIconMode = { iconMode = it; prefs.edit().putInt(KEY_ICON_MODE, iconMode).putBoolean(KEY_MONO, iconMode != 0).apply() },
                 onIconBackground = { removeIconBackground = it; prefs.edit().putBoolean(KEY_ICON_NO_BG, it).apply() },
-                iconPackName = installedIconPacks.firstOrNull { it.packageName == iconPackPackage }?.label ?: if (iconPackPackage.isBlank()) "Default icons" else "Unavailable",
+                iconPackName = if (iconPackPackage == BUILTIN_CLEAR_PACK) "Amber Clear · no background" else installedIconPacks.firstOrNull { it.packageName == iconPackPackage }?.label ?: if (iconPackPackage.isBlank()) "Default icons" else "Unavailable",
                 onIconPack = { showIconPackPicker = true },
                 onShowAppNames = { showAppNames = it; prefs.edit().putBoolean(KEY_SHOW_APP_NAMES, it).apply() },
                 onFont = { fontChoice = it; prefs.edit().putInt(KEY_FONT, fontChoice).apply() },
@@ -1172,7 +1251,7 @@ private fun SettingsScreen(iconMode: Int, removeIconBackground: Boolean, fontCho
                         2 -> {
                             item { SettingsGlassRow("Icon style", iconModes[iconMode.coerceIn(iconModes.indices)], "Choose how app icons look", "◈", onClick = { choiceDialog = SettingsChoice("Icon style", iconModes, iconMode, onIconMode) }) }
                             item { SettingsToggleRow("Hide icon background", "Remove adaptive icon background where supported", "◉", removeIconBackground) { onIconBackground(!removeIconBackground) } }
-                            item { SettingsGlassRow("Icon pack", iconPackName, "Use an independently installed icon pack", "◈", onClick = onIconPack) }
+                            item { SettingsGlassRow("Icon pack", iconPackName, "Amber Clear (built in, no backgrounds) or an installed pack", "◈", onClick = onIconPack) }
                             item { SettingsToggleRow("App names", "Show names below Dock icons (off = larger icons)", "Aa", showAppNames) { onShowAppNames(!showAppNames) } }
                             item { SettingsGlassRow("Dock grain", if (dockNoise == 0) "Off" else "$dockNoise%", "Fine noise texture on the frosted-glass Dock", "▦", onClick = { choiceDialog = SettingsChoice("Dock grain", grainLabels, (dockNoise / 10).coerceIn(0, 10)) { onDockNoise(if (it == 0) 0 else it * 10) } }) }
                             item { SettingsGlassRow("Dock bounce intensity", if (dockBounceIntensity == 0f) "Off" else "${(dockBounceIntensity * 100).toInt()}%", "Control how strongly the Dock reacts when moving focus", "↕", onClick = { choiceDialog = SettingsChoice("Dock bounce intensity", listOf("Off", "25%", "50%", "75%", "100%", "125%", "150%", "175%", "200%"), (dockBounceIntensity * 4).toInt().coerceIn(0, 8)) { onDockBounceIntensity(it * .25f) } }) }
@@ -1250,6 +1329,17 @@ private fun IconPackPickerDialog(packs: List<InstalledIconPack>, selectedPackage
                     Text("Default app icons", color = Color.White, fontSize = 17.sp)
                     Spacer(Modifier.weight(1f))
                     if (selectedPackage.isBlank()) Text("ACTIVE", color = LocalAmberPalette.current.accent, fontSize = 11.sp)
+                }
+            }
+            TvSurface(onClick = { onSelect(BUILTIN_CLEAR_PACK) }, modifier = Modifier.fillMaxWidth().height(64.dp),
+                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
+                colors = ClickableSurfaceDefaults.colors(containerColor = if (selectedPackage == BUILTIN_CLEAR_PACK) Color(0x553D7890) else Color(0x22FFFFFF), focusedContainerColor = LocalAmberPalette.current.focus)) {
+                Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Amber Clear", color = Color.White, fontSize = 17.sp)
+                        Text("Built in · every icon without its background", color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
+                    }
+                    if (selectedPackage == BUILTIN_CLEAR_PACK) Text("ACTIVE", color = LocalAmberPalette.current.accent, fontSize = 11.sp)
                 }
             }
             if (packs.isEmpty()) Text("No compatible icon packs found. Install an ADW / Blueprint-compatible pack first.", color = Color.White.copy(alpha = .72f), fontSize = 14.sp)
