@@ -1021,7 +1021,8 @@ private fun AmberHome() {
                                                 }
                                                 dockScroller.follow(app.packageName, lazyIndex, 0.62f)
                                             },
-                                            onMove = { delta -> moveDockItem(index, delta) }
+                                            onLeftEdge = { screen = Screen.WEATHER },
+onMove = { delta -> moveDockItem(index, delta) }
                                         )
                                     }
                                     item(key = "dock_add_button") {
@@ -2074,7 +2075,7 @@ private fun AddDockDialog(
 
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun AppDockItem(app: InstalledTvApp, itemIndex: Int, iconMode: Int, removeIconBackground: Boolean, font: FontFamily, wiggle: Boolean, showAppNames: Boolean, isMoving: Boolean, onLongPress: () -> Unit, onRemove: () -> Unit, onClick: () -> Unit, onFocused: () -> Unit, onMove: (Int) -> Unit, liquid: () -> Float, listState: LazyListState) {
+private fun AppDockItem(app: InstalledTvApp, itemIndex: Int, iconMode: Int, removeIconBackground: Boolean, font: FontFamily, wiggle: Boolean, showAppNames: Boolean, isMoving: Boolean, onLongPress: () -> Unit, onRemove: () -> Unit, onClick: () -> Unit, onFocused: () -> Unit, onLeftEdge: () -> Unit, onMove: (Int) -> Unit, liquid: () -> Float, listState: LazyListState) {
     val context = LocalContext.current
     val bitmap = rememberAppIcon(app, removeIconBackground, 160)
     var focused by remember { mutableStateOf(false) }
@@ -2118,6 +2119,8 @@ private fun AppDockItem(app: InstalledTvApp, itemIndex: Int, iconMode: Int, remo
                     // Move mode ends on KeyDown; consume its matching KeyUp so it cannot launch the app.
                     suppressNextOkKeyUp = false
                     true
+                } else if (!isMoving && itemIndex == 0 && !wiggle && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                    onLeftEdge(); true
                 } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
                     onMove(-1); true
                 } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
