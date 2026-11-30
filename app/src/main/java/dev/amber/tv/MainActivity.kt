@@ -563,10 +563,29 @@ private data class WeatherStationData(val current:WeatherInfo,val apparent:Int,v
 private val defaultWeatherCity=WeatherCity("Vilnius",54.6872,25.2797,"Europe/Vilnius")
 private const val KEY_WEATHER_CITIES="weather_cities"
 private const val KEY_WEATHER_BACKGROUND="weather_background"
-private fun loadWeatherCities(p:android.content.SharedPreferences):List<WeatherCity> = runCatching { val a=org.json.JSONArray(p.getString(KEY_WEATHER_CITIES,null)?:return listOf(defaultWeatherCity)); (0 until a.length()).map { i->val o=a.getJSONObject(i);WeatherCity(o.getString("name"),o.getDouble("latitude"),o.getDouble("longitude"),o.optString("timezone","auto")) }.ifEmpty { listOf(defaultWeatherCity) } }.getOrDefault(listOf(defaultWeatherCity))
+private fun loadWeatherCities(p:android.content.SharedPreferences):List<WeatherCity> {
+ val raw=p.getString(KEY_WEATHER_CITIES,null) ?: return listOf(defaultWeatherCity)
+ return runCatching { val a=org.json.JSONArray(raw);(0 until a.length()).map { i->val o=a.getJSONObject(i);WeatherCity(o.getString("name"),o.getDouble("latitude"),o.getDouble("longitude"),o.optString("timezone","auto")) }.ifEmpty { listOf(defaultWeatherCity) } }.getOrDefault(listOf(defaultWeatherCity))
+}
 private fun saveWeatherCities(p:android.content.SharedPreferences,c:List<WeatherCity>) { val a=org.json.JSONArray();c.forEach { a.put(JSONObject().put("name",it.name).put("latitude",it.latitude).put("longitude",it.longitude).put("timezone",it.timezone)) };p.edit().putString(KEY_WEATHER_CITIES,a.toString()).apply() }
 private fun weatherDescription(code:Int)=when(code){0->"Clear sky";1->"Mainly clear";2->"Partly cloudy";3->"Overcast";45,48->"Fog";in 51..57->"Drizzle";in 61..67->"Rain";in 71..77->"Snowfall";in 80..82->"Rain showers";in 85..86->"Snow showers";in 95..99->"Thunderstorm";else->"Weather conditions"}
 private fun weatherGlyph(code:Int)=when(code){0->"☀";1,2->"⛅";3->"☁";45,48->"≋";in 51..67->"🌧";in 71..86->"❄";in 95..99->"⛈";else->"☁"}
+private suspend fun geocodeWeatherCities(query:String):List<WeatherCity> = withContext(Dispatchers.IO) {
+ runCatching {
+  val q=java.net.URLEncoder.encode(query,"UTF-8")
+  val url=URL("https://geocoding-api.open-meteo.com/v1/search?name="+q+"&count=12&language=en&format=json")
+  val json=JSONObject(url.openConnection().apply { connectTimeout=7000;readTimeout=8000 }.getInputStream().bufferedReader().use { it.readText() })
+  val results=json.optJSONArray("results") ?: return@runCatching emptyList()
+  (0 until results.length()).map { i ->
+   val o=results.getJSONObject(i)
+   val name=o.optString("name")
+   val region=o.optString("admin1")
+   WeatherCity(if(region.isNotBlank() && !name.equals(region,true)) "$name, $region" else name,
+    o.getDouble("latitude"),o.getDouble("longitude"),o.optString("timezone","auto"))
+  }.distinctBy { it.name.lowercase() }
+ }.getOrDefault(emptyList())
+}
+
 private suspend fun fetchWeatherStation(city:WeatherCity):WeatherStationData?=withContext(Dispatchers.IO){ runCatching {
  val tz=java.net.URLEncoder.encode(city.timezone,"UTF-8")
  val url="https://api.open-meteo.com/v1/forecast?latitude="+city.latitude+"&longitude="+city.longitude+"&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m&hourly=temperature_2m,precipitation_probability,weather_code,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max&forecast_days=7&timezone="+tz
@@ -888,8 +907,8 @@ private fun AmberHome() {
     BackHandler(showCityPicker || showAddDockDialog || dockActionPackage != null || movingDockPackage != null || screen != Screen.HOME || dockWiggle) {
         when { showCityPicker -> showCityPicker = false; showAddDockDialog -> showAddDockDialog = false; dockActionPackage != null -> dockActionPackage = null; movingDockPackage != null -> movingDockPackage = null; dockWiggle -> dockWiggle = false; else -> screen = if (screen == Screen.MANAGE_DOCK) Screen.SETTINGS else Screen.HOME }
     }
-    LaunchedEffect(showWeather,wakeRefreshTick,selectedWeatherCity,weatherCities) {
-        if(showWeather) while(true) { val result=fetchWeatherStation(weatherCities.getOrNull(selectedWeatherCity)?:defaultWeatherCity);weatherStation=result;weather=result?.current;delay(if(result==null)120_000L else 20*60_000L) } else { weather=null;weatherStation=null }
+    LaunchedEffect(showWeather,wakeRefreshTick,selectedWeatherCity,weatherCities,screen) {
+        if(showWeather || screen==Screen.WEATHER) while(true) { val result=fetchWeatherStation(weatherCities.getOrNull(selectedWeatherCity)?:defaultWeatherCity);weatherStation=result;weather=result?.current;delay(if(result==null)120_000L else 20*60_000L) } else { weather=null;weatherStation=null }
     }
     // Dismiss the splash as soon as the apps are ready (was a fixed 1.8 s delay); hard cap as a safety net.
     LaunchedEffect(appsLoaded) { if (appsLoaded) { delay(450); splashVisible = false } }
