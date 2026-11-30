@@ -919,8 +919,15 @@ private fun AmberHome() {
 
     CompositionLocalProvider(LocalAmberPalette provides AmberPalette(glassSurface, glassFocus, accentColors[accentChoice], if (themeMode == 1) Color.White.copy(alpha = .9f) else Color.White.copy(alpha = .38f), if (themeMode == 1) Color(0xFF17232C) else Color.White, if (themeMode == 1) Color(0xFF52616A) else Color.White.copy(alpha = .58f))) {
     Box(Modifier.fillMaxSize().background(surfaceColors[surfaceChoice])) {
-        wallpaperItems.getOrNull(wallpaperChoice)?.let { wallpaper ->
-            HomeWallpaper(wallpaper.url, desktopKenBurns, desktopKenBurnsSpeed, desktopKenBurnsZoom) { homeScroller.isMoving.value || dockScroller.isMoving.value }
+        if(screen==Screen.HOME || (screen==Screen.WEATHER && weatherBackgroundMode==0)) wallpaperItems.getOrNull(wallpaperChoice)?.let { wallpaper ->
+            HomeWallpaper(wallpaper.url,desktopKenBurns,desktopKenBurnsSpeed,desktopKenBurnsZoom){homeScroller.isMoving.value||dockScroller.isMoving.value}
+        } else if(screen==Screen.WEATHER && weatherBackgroundMode==1) {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF244D69),Color(0xFF162F43),Color(0xFF101820)))))
+        } else if(screen==Screen.WEATHER && weatherBackgroundMode==2) {
+            val code=weatherStation?.current?.code?:0
+            val url=when { code in 51..67 || code in 80..82 -> "https://images.unsplash.com/photo-1519692933481-e162a57d6721?w=2400"; code in 71..86 -> "https://images.unsplash.com/photo-1418985991508-e47386d96a71?w=2400"; code in 95..99 -> "https://images.unsplash.com/photo-1500673922987-e212871fec22?w=2400"; else -> "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?w=2400" }
+            AsyncImage(url,"Weather wallpaper",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(Color(0x990B121A)))
         }
         AnimatedContent(
             targetState = screen,
@@ -931,6 +938,9 @@ private fun AmberHome() {
             label = "amber-screen-transition"
         ) { activeScreen ->
         when (activeScreen) {
+            Screen.WEATHER -> WeatherStationScreen(city=weatherCities.getOrNull(selectedWeatherCity)?:defaultWeatherCity,data=weatherStation,tab=weatherTab,
+                onTab={weatherTab=it},onCities={showCityPicker=true},backgroundMode=weatherBackgroundMode,
+                onBackgroundMode={weatherBackgroundMode=it;prefs.edit().putInt(KEY_WEATHER_BACKGROUND,it).apply()},onBack={screen=Screen.HOME})
             Screen.HOME -> {
                 val homeApps = dock.mapNotNull { p -> apps.find { it.packageName == p } }
                 if (homeLayout == 0) {
@@ -1158,6 +1168,13 @@ private fun AmberHome() {
                 { index, delta -> val target = index + delta; if (target in dock.indices) { val next = dock.toMutableList(); val item = next.removeAt(index); next.add(target, item); saveDock(next) } })
         }
         }
+        if (showCityPicker) WeatherCityDialog(
+            cities=weatherCities,selected=selectedWeatherCity,
+            onSelect={selectedWeatherCity=it;showCityPicker=false},
+            onAdd={city -> if(weatherCities.none{it.name.equals(city.name,true)}){weatherCities=weatherCities+city;saveWeatherCities(prefs,weatherCities);selectedWeatherCity=weatherCities.lastIndex};showCityPicker=false},
+            onRemove={i -> if(weatherCities.size>1){weatherCities=weatherCities.filterIndexed{index,_->index!=i};saveWeatherCities(prefs,weatherCities);selectedWeatherCity=selectedWeatherCity.coerceAtMost(weatherCities.lastIndex)}},
+            onClose={showCityPicker=false}
+        )
         if (dockActionPackage != null) {
             val selectedApp = apps.firstOrNull { it.packageName == dockActionPackage }
             if (selectedApp != null) DockActionDialog(selectedApp, onDismiss = { dockActionPackage = null },
