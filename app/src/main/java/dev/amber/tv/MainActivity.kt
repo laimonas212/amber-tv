@@ -622,6 +622,7 @@ private fun WeatherStat(label:String,value:String,glyph:String) {
 private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:Int,onTab:(Int)->Unit,onCities:()->Unit,
     backgroundMode:Int,onBackgroundMode:(Int)->Unit,onBack:()->Unit) {
     var now by remember { mutableStateOf(LocalDateTime.now()) }
+    val weatherPulse=rememberInfiniteTransition(label="weather-pulse").animateFloat(initialValue=0.98f,targetValue=1.035f,animationSpec=infiniteRepeatable(animation=tween(2600,easing=LinearEasing),repeatMode=RepeatMode.Reverse),label="weather-icon-pulse")
     LaunchedEffect(Unit) { while(true) { now=LocalDateTime.now();delay(60_000L) } }
     Column(Modifier.fillMaxSize().padding(start=68.dp,end=68.dp,top=28.dp,bottom=26.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
@@ -663,14 +664,14 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
         } else when(tab) {
             0 -> Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
                 Column(Modifier.weight(1f).fillMaxHeight(),verticalArrangement=Arrangement.Center) {
-                    Text(weatherGlyph(data.current.code),fontSize=72.sp,color=Color.White)
-                    Text("\${data.current.temperature}°",fontSize=90.sp,lineHeight=96.sp,color=Color.White,fontWeight=FontWeight.Light)
+                    Text(weatherGlyph(data.current.code),fontSize=72.sp,color=Color.White,modifier=Modifier.graphicsLayer { scaleX=weatherPulse.value;scaleY=weatherPulse.value })
+                    Text("${data.current.temperature}°",fontSize=90.sp,lineHeight=96.sp,color=Color.White,fontWeight=FontWeight.Light)
                     Text(weatherDescription(data.current.code),fontSize=23.sp,color=Color.White,fontWeight=FontWeight.Medium)
-                    Text("Feels like \${data.apparent}°",fontSize=15.sp,color=Color.White.copy(alpha=.66f))
+                    Text("Feels like ${data.apparent}°",fontSize=15.sp,color=Color.White.copy(alpha=.66f))
                     Spacer(Modifier.height(18.dp))
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        WeatherStat("HUMIDITY","\${data.humidity}%","◌")
-                        WeatherStat("WIND","\${data.wind} km/h","↗")
+                        WeatherStat("HUMIDITY","${data.humidity}%","◌")
+                        WeatherStat("WIND","${data.wind} km/h","↗")
                         WeatherStat("UV INDEX",String.format("%.1f",data.uv),"☼")
                     }
                 }
@@ -682,8 +683,8 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
                                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
                                 Text(hour.time.substringAfter("T").take(5),color=Color.White.copy(alpha=.65f),fontSize=11.sp)
                                 Text(weatherGlyph(hour.code),fontSize=23.sp,color=Color.White)
-                                Text("\${hour.temperature}°",color=Color.White,fontSize=19.sp,fontWeight=FontWeight.Medium)
-                                Text("\${hour.rain}%",color=Color(0xFF9CD9FF),fontSize=10.sp)
+                                Text("${hour.temperature}°",color=Color.White,fontSize=19.sp,fontWeight=FontWeight.Medium)
+                                Text("${hour.rain}%",color=Color(0xFF9CD9FF),fontSize=10.sp)
                             }
                         }
                     }
@@ -693,7 +694,7 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
                         Text("☀",fontSize=27.sp,color=Color(0xFFFFD477))
                         Column(horizontalAlignment=Alignment.End) { Text("SUNSET",fontSize=10.sp,color=Color.White.copy(alpha=.58f));Text(today.sunset.substringAfter("T").take(5),fontSize=20.sp,color=Color.White) }
                     }
-                    WeatherStat("WIND DIRECTION","\${data.windDirection}°","🧭")
+                    WeatherStat("WIND DIRECTION","${data.windDirection}°","🧭")
                 }
             }
             1 -> Column(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(7.dp)) {
@@ -705,12 +706,12 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
                             color=Color.White,fontSize=15.sp,modifier=Modifier.width(118.dp))
                         Text(weatherGlyph(day.code),fontSize=24.sp,color=Color.White)
                         Text(weatherDescription(day.code),fontSize=12.sp,color=Color.White.copy(alpha=.68f),modifier=Modifier.weight(1f))
-                        Text("\${day.rain}%",color=Color(0xFF9CD9FF),fontSize=12.sp,modifier=Modifier.width(40.dp))
-                        Text("\${day.min}°",color=Color.White.copy(alpha=.58f),fontSize=15.sp)
+                        Text("${day.rain}%",color=Color(0xFF9CD9FF),fontSize=12.sp,modifier=Modifier.width(40.dp))
+                        Text("${day.min}°",color=Color.White.copy(alpha=.58f),fontSize=15.sp)
                         Box(Modifier.width(140.dp).height(7.dp).clip(CircleShape).background(Color.White.copy(alpha=.12f))) {
                             Box(Modifier.fillMaxWidth(((day.max-day.min+8).coerceIn(5,35))/35f).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(Color(0xFF7CC8FF),Color(0xFFFFC46B)))))
                         }
-                        Text("\${day.max}°",color=Color.White,fontSize=15.sp)
+                        Text("${day.max}°",color=Color.White,fontSize=15.sp)
                     }
                 }
             }
@@ -739,7 +740,7 @@ private fun WeatherMonthView(days:List<WeatherDay>) {
                         if(n in 1..total) {
                             Text(n.toString(),color=Color.White,fontSize=12.sp)
                             Text(forecast?.let { weatherGlyph(it.code) } ?: "·",color=Color.White,fontSize=18.sp)
-                            Text(forecast?.let { "\${it.max}°/\${it.min}°" } ?: "—",color=Color.White.copy(alpha=.65f),fontSize=10.sp,maxLines=1)
+                            Text(forecast?.let { "${it.max}°/${it.min}°" } ?: "—",color=Color.White.copy(alpha=.65f),fontSize=10.sp,maxLines=1)
                         }
                     }
                 }
@@ -864,7 +865,7 @@ private fun AmberHome() {
     }
     var weather by remember { mutableStateOf<WeatherInfo?>(null) }
     var weatherCities by remember { mutableStateOf(loadWeatherCities(prefs)) }
-    var selectedWeatherCity by remember { mutableIntStateOf(0) }
+    var selectedWeatherCity by remember { mutableIntStateOf(prefs.getInt("weather_selected_city",0).coerceIn(0,weatherCities.lastIndex)) }
     var weatherStation by remember { mutableStateOf<WeatherStationData?>(null) }
     var weatherTab by remember { mutableIntStateOf(0) }
     var showCityPicker by remember { mutableStateOf(false) }
@@ -1206,9 +1207,9 @@ onMove = { delta -> moveDockItem(index, delta) }
         }
         if (showCityPicker) WeatherCityDialog(
             cities=weatherCities,selected=selectedWeatherCity,
-            onSelect={selectedWeatherCity=it;showCityPicker=false},
-            onAdd={city -> if(weatherCities.none{it.name.equals(city.name,true)}){weatherCities=weatherCities+city;saveWeatherCities(prefs,weatherCities);selectedWeatherCity=weatherCities.lastIndex};showCityPicker=false},
-            onRemove={i -> if(weatherCities.size>1){weatherCities=weatherCities.filterIndexed{index,_->index!=i};saveWeatherCities(prefs,weatherCities);selectedWeatherCity=selectedWeatherCity.coerceAtMost(weatherCities.lastIndex)}},
+            onSelect={selectedWeatherCity=it;prefs.edit().putInt("weather_selected_city",it).apply();showCityPicker=false},
+            onAdd={city -> if(weatherCities.none{it.name.equals(city.name,true)}){weatherCities=weatherCities+city;saveWeatherCities(prefs,weatherCities);selectedWeatherCity=weatherCities.lastIndex;prefs.edit().putInt("weather_selected_city",selectedWeatherCity).apply()};showCityPicker=false},
+            onRemove={i -> if(weatherCities.size>1){val next=weatherCities.filterIndexed{index,_->index!=i};weatherCities=next;saveWeatherCities(prefs,next);selectedWeatherCity=when{selectedWeatherCity>i->selectedWeatherCity-1;selectedWeatherCity==i->(i-1).coerceAtLeast(0);else->selectedWeatherCity}.coerceAtMost(next.lastIndex);prefs.edit().putInt("weather_selected_city",selectedWeatherCity).apply()}},
             onClose={showCityPicker=false}
         )
         if (dockActionPackage != null) {
