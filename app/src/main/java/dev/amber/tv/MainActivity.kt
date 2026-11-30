@@ -584,6 +584,185 @@ private fun WeatherChip(info: WeatherInfo) {
 }
 
 @Composable
+private fun WeatherAction(label:String,onClick:()->Unit) {
+    TvSurface(onClick=onClick,shape=ClickableSurfaceDefaults.shape(RoundedCornerShape(18.dp)),
+        colors=ClickableSurfaceDefaults.colors(containerColor=Color.White.copy(alpha=.09f),focusedContainerColor=Color.White.copy(alpha=.23f))) {
+        Text(label,color=Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(horizontal=15.dp,vertical=11.dp))
+    }
+}
+
+@Composable
+private fun WeatherStat(label:String,value:String,glyph:String) {
+    Column(Modifier.clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha=.075f)).padding(horizontal=15.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+        Text(glyph+"  "+label,color=Color.White.copy(alpha=.62f),fontSize=11.sp)
+        Text(value,color=Color.White,fontSize=19.sp,fontWeight=FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:Int,onTab:(Int)->Unit,onCities:()->Unit,
+    backgroundMode:Int,onBackgroundMode:(Int)->Unit,onBack:()->Unit) {
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    LaunchedEffect(Unit) { while(true) { now=LocalDateTime.now();delay(60_000L) } }
+    Column(Modifier.fillMaxSize().padding(start=68.dp,end=68.dp,top=28.dp,bottom=26.dp)) {
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+            Column {
+                Text("AMBER WEATHER",color=Color.White.copy(alpha=.62f),fontSize=12.sp,letterSpacing=3.sp,fontWeight=FontWeight.SemiBold)
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Text(city.name,color=Color.White,fontSize=30.sp,fontWeight=FontWeight.Medium)
+                    Text(now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")),color=Color.White.copy(alpha=.64f),fontSize=15.sp)
+                }
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                WeatherAction("⌖  CITIES",onCities)
+                WeatherAction("←  HOME",onBack)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+            listOf("TODAY","7 DAYS","MONTH").forEachIndexed { index,label ->
+                TvSurface(onClick={onTab(index)},shape=ClickableSurfaceDefaults.shape(RoundedCornerShape(22.dp)),
+                    colors=ClickableSurfaceDefaults.colors(containerColor=if(tab==index) Color.White.copy(alpha=.20f) else Color.White.copy(alpha=.055f),focusedContainerColor=Color.White.copy(alpha=.26f))) {
+                    Text(label,color=Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold,letterSpacing=1.1.sp,modifier=Modifier.padding(horizontal=21.dp,vertical=11.dp))
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text("WALLPAPER",color=Color.White.copy(alpha=.48f),fontSize=10.sp)
+            listOf("HOME","AMBER","DYNAMIC").forEachIndexed { i,label ->
+                WeatherAction(label) { onBackgroundMode(i) }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        if(data==null) {
+            Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Text("☁",fontSize=54.sp,color=Color.White)
+                    Text("Weather data is loading…",fontSize=22.sp,color=Color.White)
+                    Text("Amber Weather will retry automatically.",fontSize=14.sp,color=Color.White.copy(alpha=.6f))
+                }
+            }
+        } else when(tab) {
+            0 -> Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
+                Column(Modifier.weight(1f).fillMaxHeight(),verticalArrangement=Arrangement.Center) {
+                    Text(weatherGlyph(data.current.code),fontSize=72.sp,color=Color.White)
+                    Text("\${data.current.temperature}°",fontSize=90.sp,lineHeight=96.sp,color=Color.White,fontWeight=FontWeight.Light)
+                    Text(weatherDescription(data.current.code),fontSize=23.sp,color=Color.White,fontWeight=FontWeight.Medium)
+                    Text("Feels like \${data.apparent}°",fontSize=15.sp,color=Color.White.copy(alpha=.66f))
+                    Spacer(Modifier.height(18.dp))
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        WeatherStat("HUMIDITY","\${data.humidity}%","◌")
+                        WeatherStat("WIND","\${data.wind} km/h","↗")
+                        WeatherStat("UV INDEX",String.format("%.1f",data.uv),"☼")
+                    }
+                }
+                Column(Modifier.weight(1.55f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text("NEXT 24 HOURS",color=Color.White.copy(alpha=.66f),fontSize=11.sp,letterSpacing=2.sp)
+                    LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(vertical=8.dp)) {
+                        items(data.hours.take(14)) { hour ->
+                            Column(Modifier.width(78.dp).clip(RoundedCornerShape(17.dp)).background(Color.White.copy(alpha=.075f)).padding(vertical=14.dp,horizontal=6.dp),
+                                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                Text(hour.time.substringAfter("T").take(5),color=Color.White.copy(alpha=.65f),fontSize=11.sp)
+                                Text(weatherGlyph(hour.code),fontSize=23.sp,color=Color.White)
+                                Text("\${hour.temperature}°",color=Color.White,fontSize=19.sp,fontWeight=FontWeight.Medium)
+                                Text("\${hour.rain}%",color=Color(0xFF9CD9FF),fontSize=10.sp)
+                            }
+                        }
+                    }
+                    val today=data.days.firstOrNull()
+                    if(today!=null) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(Color.White.copy(alpha=.075f)).padding(17.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+                        Column { Text("SUNRISE",fontSize=10.sp,color=Color.White.copy(alpha=.58f));Text(today.sunrise.substringAfter("T").take(5),fontSize=20.sp,color=Color.White) }
+                        Text("☀",fontSize=27.sp,color=Color(0xFFFFD477))
+                        Column(horizontalAlignment=Alignment.End) { Text("SUNSET",fontSize=10.sp,color=Color.White.copy(alpha=.58f));Text(today.sunset.substringAfter("T").take(5),fontSize=20.sp,color=Color.White) }
+                    }
+                    WeatherStat("WIND DIRECTION","\${data.windDirection}°","🧭")
+                }
+            }
+            1 -> Column(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                Text("7-DAY FORECAST",color=Color.White.copy(alpha=.62f),fontSize=11.sp,letterSpacing=2.sp)
+                data.days.forEachIndexed { index,day ->
+                    Row(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(15.dp)).background(Color.White.copy(alpha=if(index==0) .13f else .055f)).padding(horizontal=16.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Text(if(index==0) "Today" else runCatching { java.time.LocalDate.parse(day.date).dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() } }.getOrDefault(day.date),
+                            color=Color.White,fontSize=15.sp,modifier=Modifier.width(118.dp))
+                        Text(weatherGlyph(day.code),fontSize=24.sp,color=Color.White)
+                        Text(weatherDescription(day.code),fontSize=12.sp,color=Color.White.copy(alpha=.68f),modifier=Modifier.weight(1f))
+                        Text("\${day.rain}%",color=Color(0xFF9CD9FF),fontSize=12.sp,modifier=Modifier.width(40.dp))
+                        Text("\${day.min}°",color=Color.White.copy(alpha=.58f),fontSize=15.sp)
+                        Box(Modifier.width(140.dp).height(7.dp).clip(CircleShape).background(Color.White.copy(alpha=.12f))) {
+                            Box(Modifier.fillMaxWidth(((day.max-day.min+8).coerceIn(5,35))/35f).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(Color(0xFF7CC8FF),Color(0xFFFFC46B)))))
+                        }
+                        Text("\${day.max}°",color=Color.White,fontSize=15.sp)
+                    }
+                }
+            }
+            else -> WeatherMonthView(data.days)
+        }
+    }
+}
+
+@Composable
+private fun WeatherMonthView(days:List<WeatherDay>) {
+    val today=remember { java.time.LocalDate.now() }
+    val start=today.withDayOfMonth(1);val total=today.lengthOfMonth();val offset=start.dayOfWeek.value%7
+    Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+        Text(today.format(DateTimeFormatter.ofPattern("MMMM yyyy")),color=Color.White,fontSize=24.sp,fontWeight=FontWeight.Medium)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+            listOf("SUN","MON","TUE","WED","THU","FRI","SAT").forEach { Text(it,color=Color.White.copy(alpha=.52f),fontSize=10.sp,modifier=Modifier.weight(1f)) }
+        }
+        val rows=(offset+total+6)/7
+        Column(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            repeat(rows) { week -> Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                repeat(7) { col ->
+                    val n=week*7+col-offset+1
+                    val forecast=days.firstOrNull { d -> runCatching { val date=java.time.LocalDate.parse(d.date);date.dayOfMonth==n && date.month==today.month }.getOrDefault(false) }
+                    Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(11.dp)).background(if(n==today.dayOfMonth) Color.White.copy(alpha=.16f) else Color.White.copy(alpha=.055f)).padding(7.dp),
+                        verticalArrangement=Arrangement.SpaceBetween) {
+                        if(n in 1..total) {
+                            Text(n.toString(),color=Color.White,fontSize=12.sp)
+                            Text(forecast?.let { weatherGlyph(it.code) } ?: "·",color=Color.White,fontSize=18.sp)
+                            Text(forecast?.let { "\${it.max}°/\${it.min}°" } ?: "—",color=Color.White.copy(alpha=.65f),fontSize=10.sp,maxLines=1)
+                        }
+                    }
+                }
+            } }
+        }
+        Text("Daily forecast is available for the next 7 days only.",color=Color.White.copy(alpha=.48f),fontSize=10.sp)
+    }
+}
+
+@Composable
+private fun WeatherCityDialog(cities:List<WeatherCity>,selected:Int,onSelect:(Int)->Unit,onAdd:(WeatherCity)->Unit,onRemove:(Int)->Unit,onClose:()->Unit) {
+    val options=listOf(WeatherCity("Vilnius",54.6872,25.2797,"Europe/Vilnius"),WeatherCity("Kaunas",54.8985,23.9036,"Europe/Vilnius"),
+        WeatherCity("Klaipėda",55.7033,21.1443,"Europe/Vilnius"),WeatherCity("Riga",56.9496,24.1052,"Europe/Riga"),
+        WeatherCity("Tallinn",59.437,24.7536,"Europe/Tallinn"),WeatherCity("Warsaw",52.2297,21.0122,"Europe/Warsaw"),
+        WeatherCity("London",51.5072,-.1276,"Europe/London"),WeatherCity("Berlin",52.52,13.405,"Europe/Berlin"),
+        WeatherCity("Paris",48.8566,2.3522,"Europe/Paris"),WeatherCity("New York",40.7128,-74.006,"America/New_York"),
+        WeatherCity("Antalya",36.8969,30.7133,"Europe/Istanbul"),WeatherCity("Limassol",34.7071,33.0226,"Asia/Nicosia"))
+    var query by remember { mutableStateOf("") }
+    Dialog(onDismissRequest=onClose) {
+        Column(Modifier.width(550.dp).clip(RoundedCornerShape(26.dp)).background(Color(0xF21A252E)).border(1.dp,Color.White.copy(alpha=.16f),RoundedCornerShape(26.dp)).padding(24.dp),
+            verticalArrangement=Arrangement.spacedBy(11.dp)) {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+                Text("Weather cities",color=Color.White,fontSize=24.sp,fontWeight=FontWeight.SemiBold);WeatherAction("DONE",onClose)
+            }
+            cities.forEachIndexed { i,c ->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+                    WeatherAction((if(i==selected) "✓  " else "")+c.name) { onSelect(i) }
+                    if(cities.size>1) WeatherAction("REMOVE") { onRemove(i) }
+                }
+            }
+            OutlinedTextField(value=query,onValueChange={query=it},label={Text("Find a city",color=Color.White.copy(alpha=.7f))},singleLine=true)
+            Column(Modifier.heightIn(max=180.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                options.filter { query.isBlank() || it.name.contains(query,true) }.filter { c -> cities.none { it.name.equals(c.name,true) } }.forEach { c ->
+                    WeatherAction("+  \${c.name}") { onAdd(c) }
+                }
+            }
+            Text("Add a city from the starter list. Custom coordinates and live geocoding can be added later.",color=Color.White.copy(alpha=.45f),fontSize=10.sp)
+        }
+    }
+}
+
+@Composable
 private fun AmberHome() {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
