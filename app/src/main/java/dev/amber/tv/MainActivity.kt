@@ -653,7 +653,7 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
             Spacer(Modifier.weight(1f))
             Text("WALLPAPER",color=Color.White.copy(alpha=.48f),fontSize=10.sp)
             listOf("HOME","AMBER","DYNAMIC").forEachIndexed { i,label ->
-                WeatherAction(label) { onBackgroundMode(i) }
+                WeatherAction(label, onClick = { onBackgroundMode(i) })
             }
         }
         Spacer(Modifier.height(18.dp))
@@ -774,19 +774,19 @@ private fun WeatherCityDialog(cities:List<WeatherCity>,selected:Int,onSelect:(In
             }
             cities.forEachIndexed { i,c ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                    WeatherAction((if(i==selected) "✓  " else "")+c.name) { onSelect(i) }
-                    if(cities.size>1) WeatherAction("REMOVE") { onRemove(i) }
+                    WeatherAction((if(i==selected) "✓  " else "")+c.name, onClick = { onSelect(i) })
+                    if(cities.size>1) WeatherAction("REMOVE", onClick = { onRemove(i) })
                 }
             }
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value=query,onValueChange={query=it},label={Text("Search any city",color=Color.White.copy(alpha=.7f))},singleLine=true,modifier=Modifier.weight(1f))
-                WeatherAction(if(searching) "…" else "SEARCH") {
+                WeatherAction(if(searching) "…" else "SEARCH", onClick = {
                     if(query.isNotBlank()) scope.launch { searching=true; results=geocodeWeatherCities(query); searching=false }
-                }
+                })
             }
             LazyColumn(Modifier.heightIn(max=180.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 items(results.filter { c -> cities.none { it.name.equals(c.name,true) } },key={it.name+it.latitude}) { c ->
-                    WeatherAction("+  " + c.name) { onAdd(c) }
+                    WeatherAction("+  " + c.name, onClick = { onAdd(c) })
                 }
             }
             if(results.isEmpty() && !searching) Text("No matching city. Try another spelling.",color=Color.White.copy(alpha=.55f),fontSize=11.sp)
