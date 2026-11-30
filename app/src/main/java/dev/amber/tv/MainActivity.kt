@@ -537,7 +537,7 @@ private fun SettingsToggleRow(title: String, hint: String, glyph: String, checke
     SettingsGlassRow(title, if (checked) "On" else "Off", hint, glyph, onClick = onToggle, trailing = { LiquidSwitch(checked) })
 }
 
-private enum class Screen { HOME, SETTINGS, WALLPAPERS, AMBIENT, LAUNCHER, ALL_APPS, MANAGE_DOCK }
+private enum class Screen { HOME, WEATHER, SETTINGS, WALLPAPERS, AMBIENT, LAUNCHER, ALL_APPS, MANAGE_DOCK }
 private data class AmberPalette(val surface: Color, val focus: Color, val accent: Color, val border: Color, val text: Color, val mutedText: Color)
 private val LocalAmberPalette = androidx.compose.runtime.staticCompositionLocalOf { AmberPalette(Color(0xB31A242B), Color(0xB34C6578), Color(0xFF78B7FF), Color(0x55FFFFFF), Color.White, Color.White.copy(alpha = .58f)) }
 
@@ -556,16 +556,27 @@ private fun loadInstalledTvApps(pm: PackageManager): List<InstalledTvApp> {
 }
 
 private data class WeatherInfo(val temperature: Int, val code: Int)
-
-private suspend fun fetchWeather(): WeatherInfo? = withContext(Dispatchers.IO) {
-    runCatching {
-        val connection = URL("https://api.open-meteo.com/v1/forecast?latitude=54.75&longitude=25.25&current=temperature_2m,weather_code&timezone=Europe%2FVilnius").openConnection().apply { connectTimeout = 5000; readTimeout = 5000 }
-        val json = JSONObject(connection.getInputStream().bufferedReader().use { it.readText() })
-        val current = json.getJSONObject("current")
-        WeatherInfo(current.getDouble("temperature_2m").toInt(), current.getInt("weather_code"))
-    }.getOrNull()
-}
-
+private data class WeatherCity(val name:String,val latitude:Double,val longitude:Double,val timezone:String="auto")
+private data class WeatherHour(val time:String,val temperature:Int,val code:Int,val rain:Int)
+private data class WeatherDay(val date:String,val min:Int,val max:Int,val code:Int,val rain:Int,val sunrise:String,val sunset:String)
+private data class WeatherStationData(val current:WeatherInfo,val apparent:Int,val humidity:Int,val wind:Int,val windDirection:Int,val uv:Double,val hours:List<WeatherHour>,val days:List<WeatherDay>)
+private val defaultWeatherCity=WeatherCity("Vilnius",54.6872,25.2797,"Europe/Vilnius")
+private const val KEY_WEATHER_CITIES="weather_cities"
+private const val KEY_WEATHER_BACKGROUND="weather_background"
+private fun loadWeatherCities(p:android.content.SharedPreferences):List<WeatherCity> = runCatching { val a=org.json.JSONArray(p.getString(KEY_WEATHER_CITIES,null)?:return listOf(defaultWeatherCity)); (0 until a.length()).map { i->val o=a.getJSONObject(i);WeatherCity(o.getString("name"),o.getDouble("latitude"),o.getDouble("longitude"),o.optString("timezone","auto")) }.ifEmpty { listOf(defaultWeatherCity) } }.getOrDefault(listOf(defaultWeatherCity))
+private fun saveWeatherCities(p:android.content.SharedPreferences,c:List<WeatherCity>) { val a=org.json.JSONArray();c.forEach { a.put(JSONObject().put("name",it.name).put("latitude",it.latitude).put("longitude",it.longitude).put("timezone",it.timezone)) };p.edit().putString(KEY_WEATHER_CITIES,a.toString()).apply() }
+private fun weatherDescription(code:Int)=when(code){0->"Clear sky";1->"Mainly clear";2->"Partly cloudy";3->"Overcast";45,48->"Fog";in 51..57->"Drizzle";in 61..67->"Rain";in 71..77->"Snowfall";in 80..82->"Rain showers";in 85..86->"Snow showers";in 95..99->"Thunderstorm";else->"Weather conditions"}
+private fun weatherGlyph(code:Int)=when(code){0->"☀";1,2->"⛅";3->"☁";45,48->"≋";in 51..67->"🌧";in 71..86->"❄";in 95..99->"⛈";else->"☁"}
+private suspend fun fetchWeatherStation(city:WeatherCity):WeatherStationData?=withContext(Dispatchers.IO){ runCatching {
+ val tz=java.net.URLEncoder.encode(city.timezone,"UTF-8")
+ val url="https://api.open-meteo.com/v1/forecast?latitude="+city.latitude+"&longitude="+city.longitude+"&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m&hourly=temperature_2m,precipitation_probability,weather_code,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max&forecast_days=7&timezone="+tz
+ val conn=URL(url).openConnection().apply{connectTimeout=8000;readTimeout=10000;setRequestProperty("User-Agent","AmberTV/1.0")}
+ val j=JSONObject(conn.getInputStream().bufferedReader().use{it.readText()});val c=j.getJSONObject("current");val h=j.getJSONObject("hourly");val d=j.getJSONObject("daily");val times=h.getJSONArray("time");val currentTime=c.optString("time");var start=0
+ for(i in 0 until times.length())if(times.getString(i)>=currentTime){start=i;break}
+ val hours=(start until minOf(start+24,times.length())).map{i->WeatherHour(times.getString(i),h.getJSONArray("temperature_2m").getDouble(i).toInt(),h.getJSONArray("weather_code").getInt(i),h.getJSONArray("precipitation_probability").optInt(i))}
+ val days=(0 until d.getJSONArray("time").length()).map{i->WeatherDay(d.getJSONArray("time").getString(i),d.getJSONArray("temperature_2m_min").getDouble(i).toInt(),d.getJSONArray("temperature_2m_max").getDouble(i).toInt(),d.getJSONArray("weather_code").getInt(i),d.getJSONArray("precipitation_probability_max").optInt(i),d.getJSONArray("sunrise").getString(i),d.getJSONArray("sunset").getString(i))}
+ WeatherStationData(WeatherInfo(c.getDouble("temperature_2m").toInt(),c.getInt("weather_code")),c.optDouble("apparent_temperature").toInt(),c.optInt("relative_humidity_2m"),c.optDouble("wind_speed_10m").toInt(),c.optInt("wind_direction_10m"),h.optJSONArray("uv_index")?.optDouble(start)?:0.0,hours,days)
+ }.getOrNull() }
 @Composable
 private fun WeatherChip(info: WeatherInfo) {
     val icon = when (info.code) { 0 -> "☀"; 1, 2 -> "◐"; 3 -> "☁"; 45, 48 -> "≋"; in 51..67 -> "☂"; in 71..86 -> "❄"; in 95..99 -> "⚡"; else -> "☁" }
@@ -646,6 +657,12 @@ private fun AmberHome() {
         dockScroller.stiffness = 380f
     }
     var weather by remember { mutableStateOf<WeatherInfo?>(null) }
+    var weatherCities by remember { mutableStateOf(loadWeatherCities(prefs)) }
+    var selectedWeatherCity by remember { mutableIntStateOf(0) }
+    var weatherStation by remember { mutableStateOf<WeatherStationData?>(null) }
+    var weatherTab by remember { mutableIntStateOf(0) }
+    var showCityPicker by remember { mutableStateOf(false) }
+    var weatherBackgroundMode by remember { mutableIntStateOf(prefs.getInt(KEY_WEATHER_BACKGROUND,0).coerceIn(0,2)) }
     var wakeRefreshTick by remember { mutableIntStateOf(0) }
     // Android TV's POWER button usually suspends the display without killing this process.
     // Listen for the screen waking so remote services refresh immediately instead of waiting for the next timer.
@@ -689,20 +706,11 @@ private fun AmberHome() {
     fun launch(app: InstalledTvApp) {
         runCatching { context.startActivity(Intent(Intent.ACTION_MAIN).setClassName(app.packageName, app.activityName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
-    BackHandler(showAddDockDialog || dockActionPackage != null || movingDockPackage != null || screen != Screen.HOME || dockWiggle) {
-        when { showAddDockDialog -> showAddDockDialog = false; dockActionPackage != null -> dockActionPackage = null; movingDockPackage != null -> movingDockPackage = null; dockWiggle -> dockWiggle = false; else -> screen = if (screen == Screen.MANAGE_DOCK) Screen.SETTINGS else Screen.HOME }
+    BackHandler(showCityPicker || showAddDockDialog || dockActionPackage != null || movingDockPackage != null || screen != Screen.HOME || dockWiggle) {
+        when { showCityPicker -> showCityPicker = false; showAddDockDialog -> showAddDockDialog = false; dockActionPackage != null -> dockActionPackage = null; movingDockPackage != null -> movingDockPackage = null; dockWiggle -> dockWiggle = false; else -> screen = if (screen == Screen.MANAGE_DOCK) Screen.SETTINGS else Screen.HOME }
     }
-    // Retry weather more frequently after failures; use a longer interval once it works.
-    LaunchedEffect(showWeather, wakeRefreshTick) {
-        if (showWeather) {
-            while (true) {
-                val result = fetchWeather()
-                weather = result
-                delay(if (result == null) 2 * 60 * 1000L else 30 * 60 * 1000L)
-            }
-        } else {
-            weather = null
-        }
+    LaunchedEffect(showWeather,wakeRefreshTick,selectedWeatherCity,weatherCities) {
+        if(showWeather) while(true) { val result=fetchWeatherStation(weatherCities.getOrNull(selectedWeatherCity)?:defaultWeatherCity);weatherStation=result;weather=result?.current;delay(if(result==null)120_000L else 20*60_000L) } else { weather=null;weatherStation=null }
     }
     // Dismiss the splash as soon as the apps are ready (was a fixed 1.8 s delay); hard cap as a safety net.
     LaunchedEffect(appsLoaded) { if (appsLoaded) { delay(450); splashVisible = false } }
