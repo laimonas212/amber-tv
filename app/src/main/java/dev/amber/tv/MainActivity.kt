@@ -650,7 +650,7 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
         }
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            listOf("TODAY","7 DAYS","MONTH").forEachIndexed { index,label ->
+            listOf("TODAY","16 DAYS","MONTH").forEachIndexed { index,label ->
                 TvSurface(onClick={onTab(index)},shape=ClickableSurfaceDefaults.shape(RoundedCornerShape(22.dp)),
                     colors=ClickableSurfaceDefaults.colors(containerColor=if(tab==index) Color.White.copy(alpha=.20f) else Color.White.copy(alpha=.055f),focusedContainerColor=Color.White.copy(alpha=.26f))) {
                     Text(label,color=Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold,letterSpacing=1.1.sp,modifier=Modifier.padding(horizontal=21.dp,vertical=11.dp))
@@ -664,7 +664,7 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
         }
         Spacer(Modifier.height(18.dp))
         if(data==null) {
-            Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(360.dp),contentAlignment=Alignment.Center) {
                 Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     Text("☁",fontSize=54.sp,color=Color.White)
                     Text("Weather data is loading…",fontSize=22.sp,color=Color.White)
@@ -712,7 +712,7 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
                 }
             }
             1 -> Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(7.dp)) {
-                Text("7-DAY FORECAST",color=Color.White.copy(alpha=.62f),fontSize=11.sp,letterSpacing=2.sp)
+                Text("16-DAY FORECAST",color=Color.White.copy(alpha=.62f),fontSize=11.sp,letterSpacing=2.sp)
                 data.days.forEachIndexed { index,day ->
                     var focused by remember(day.date) { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().height(52.dp).onFocusChanged { focused=it.isFocused }.focusable()
