@@ -17,8 +17,8 @@
         <intent><action android:name="org.adw.ActivityStarter.THEMES" /></intent>
         <intent><action android:name="org.adw.launcher.THEMES" /></intent>
         <intent><action android:name="com.anddoes.launcher.THEME" /></intent>
-        <intent><action name="com.novalauncher.THEME" /></intent>
-        <intent><action name="com.teslacoilsw.launcher.THEME" /></intent>
+        <intent><action android:name="com.novalauncher.THEME" /></intent>
+        <intent><action android:name="com.teslacoilsw.launcher.THEME" /></intent>
         <provider android:authorities="com.google.android.gms.fonts" />
     </queries>
     <application
