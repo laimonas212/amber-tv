@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Handler
@@ -121,6 +122,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URL
 import java.io.StringReader
+import java.io.File
+import java.util.zip.ZipFile
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -158,6 +161,8 @@ private const val KEY_ICON_NO_BG = "icon_no_adaptive_background"
 private const val KEY_ICON_PACK = "icon_pack_package"
 // Built-in virtual icon pack: every app icon rendered without its background.
 private const val BUILTIN_CLEAR_PACK = "amber.builtin.clear"
+private const val BUILTIN_WHICONS_PACK = "amber.builtin.whicons"
+private const val WHICONS_ARCHIVE_NAME = "Whicons-Private-Icons.zip"
 private const val KEY_FONT = "font_choice"
 
 private val googleFontNames = listOf(
@@ -349,6 +354,113 @@ private fun currentIconPack(context: Context): String {
     return context.getSharedPreferences("amber_tv_$active", 0).getString(KEY_ICON_PACK, "") ?: ""
 }
 
+private fun whiconsArchiveFile(context: Context): File? =
+    context.getExternalFilesDir(null)?.let { File(it, WHICONS_ARCHIVE_NAME) }
+
+private fun hasWhiconsArchive(context: Context): Boolean =
+    whiconsArchiveFile(context)?.isFile == true
+
+private data class LocalWhiconsIndex(
+    val archivePath: String,
+    val archiveLength: Long,
+    val modifiedAt: Long,
+    val zip: ZipFile,
+    val componentToFile: Map<String, String>
+)
+
+private object LocalWhiconsPack {
+    @Volatile private var cached: LocalWhiconsIndex? = null
+
+    @Synchronized
+    fun open(context: Context): LocalWhiconsIndex? {
+        val file = whiconsArchiveFile(context)?.takeIf { it.isFile } ?: return null
+        cached?.let {
+            if (it.archivePath == file.absolutePath &&
+                it.archiveLength == file.length() &&
+                it.modifiedAt == file.lastModified()
+            ) return it
+        }
+
+        val zip = runCatching { ZipFile(file) }.getOrNull() ?: return null
+        val indexEntry = zip.getEntry("index.json")
+        if (indexEntry == null) {
+            zip.close()
+            return null
+        }
+
+        val componentToFile = runCatching {
+            val raw = zip.getInputStream(indexEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val index = JSONObject(raw)
+            val components = index.optJSONObject("component_map") ?: JSONObject()
+            val icons = index.optJSONObject("icons") ?: JSONObject()
+            val iconFiles = HashMap<String, String>(icons.length())
+            for (i in 0 until icons.length()) {
+                val name = icons.names()?.optString(i).orEmpty()
+                val path = icons.optJSONObject(name)?.optString("file").orEmpty()
+                if (name.isNotBlank() && path.startsWith("icons/") && path.endsWith(".webp")) {
+                    iconFiles[name] = path
+                }
+            }
+
+            val mapped = HashMap<String, String>(components.length())
+            for (i in 0 until components.length()) {
+                val component = components.names()?.optString(i).orEmpty()
+                val drawable = components.optString(component).orEmpty()
+                val path = iconFiles[drawable]
+                if (component.isNotBlank() && path != null) mapped[component] = path
+            }
+            mapped
+        }.getOrElse {
+            zip.close()
+            return null
+        }
+
+        if (componentToFile.isEmpty()) {
+            zip.close()
+            return null
+        }
+
+        cached?.zip?.let { runCatching { it.close() } }
+        return LocalWhiconsIndex(
+            archivePath = file.absolutePath,
+            archiveLength = file.length(),
+            modifiedAt = file.lastModified(),
+            zip = zip,
+            componentToFile = componentToFile
+        ).also { cached = it }
+    }
+
+    fun iconBitmap(context: Context, app: InstalledTvApp, size: Int): Bitmap? {
+        val index = open(context) ?: return null
+        val activity = app.activityName
+        val fullActivity = if (activity.startsWith(".")) app.packageName + activity else activity
+        val exactKeys = listOf(
+            "${app.packageName}/$activity",
+            "${app.packageName}/$fullActivity"
+        ).distinct()
+        var path = exactKeys.firstNotNullOfOrNull { index.componentToFile[it] }
+
+        if (path == null) {
+            val simpleActivity = activity.substringAfterLast(".")
+            path = index.componentToFile.entries.firstOrNull {
+                it.key.startsWith(app.packageName + "/") &&
+                    (it.key.endsWith("/$activity") || it.key.endsWith("/$fullActivity") || it.key.endsWith("/$simpleActivity"))
+            }?.value
+        }
+        if (path == null) {
+            path = index.componentToFile.entries.firstOrNull { it.key.startsWith(app.packageName + "/") }?.value
+        }
+        val entry = path?.let { index.zip.getEntry(it) } ?: return null
+        val decoded = runCatching {
+            index.zip.getInputStream(entry).use { input ->
+                BitmapFactory.decodeStream(input)
+            }
+        }.getOrNull() ?: return null
+        return if (decoded.width == size && decoded.height == size) decoded
+        else Bitmap.createScaledBitmap(decoded, size, size, true)
+    }
+}
+
 private fun readIconPackEntries(pm: PackageManager, packageName: String): List<Pair<String, String>> {
     val res = pm.getResourcesForApplication(packageName)
     val xml = runCatching {
@@ -379,7 +491,7 @@ private fun readIconPackEntries(pm: PackageManager, packageName: String): List<P
 }
 
 private fun themedAppIcon(context: Context, app: InstalledTvApp): Drawable? {
-    val pack = currentIconPack(context).takeIf { it.isNotBlank() && it != BUILTIN_CLEAR_PACK } ?: return null
+    val pack = currentIconPack(context).takeIf { it.isNotBlank() && it != BUILTIN_CLEAR_PACK && it != BUILTIN_WHICONS_PACK } ?: return null
     return runCatching {
         val pm = context.packageManager
         val res = pm.getResourcesForApplication(pack)
@@ -395,7 +507,11 @@ private fun themedAppIcon(context: Context, app: InstalledTvApp): Drawable? {
     }.getOrNull()
 }
 private fun appIconBitmap(context: Context, app: InstalledTvApp, removeAdaptiveBackground: Boolean, size: Int = 160): Bitmap {
-    val clearPack = currentIconPack(context) == BUILTIN_CLEAR_PACK
+    val selectedPack = currentIconPack(context)
+    if (selectedPack == BUILTIN_WHICONS_PACK) {
+        LocalWhiconsPack.iconBitmap(context, app, size)?.let { return it }
+    }
+    val clearPack = selectedPack == BUILTIN_CLEAR_PACK
     val strip = removeAdaptiveBackground || clearPack
     val baseDrawable = themedAppIcon(context, app) ?: app.icon
     // Draw from a private copy so background icon rendering never races with other screens sharing the Drawable.
@@ -909,6 +1025,7 @@ private fun AmberHome() {
     var iconPackPackage by remember { mutableStateOf(prefs.getString(KEY_ICON_PACK, "") ?: "") }
     var showIconPackPicker by remember { mutableStateOf(false) }
     var installedIconPacks by remember { mutableStateOf<List<InstalledIconPack>>(emptyList()) }
+    var whiconsPackAvailable by remember { mutableStateOf(hasWhiconsArchive(context)) }
     var fontChoice by remember { mutableIntStateOf(prefs.getInt(KEY_FONT, 0)) }
     var wallpaperItems by remember {
         mutableStateOf(runCatching { parseWallpaperCatalog(prefs.getString(KEY_WALLPAPER_CACHE, null).orEmpty()) }.getOrDefault(emptyList()))
@@ -1310,7 +1427,7 @@ onMove = { delta -> moveDockItem(index, delta) }
                 onMove = { movingDockPackage = selectedApp.packageName; dockActionPackage = null },
                 onRemove = { saveDock(dock - selectedApp.packageName); dockActionPackage = null })
         }
-        if (showIconPackPicker) IconPackPickerDialog(installedIconPacks, iconPackPackage, onSelect = { pack -> iconPackPackage = pack; prefs.edit().putString(KEY_ICON_PACK, pack).apply(); showIconPackPicker = false }, onClose = { showIconPackPicker = false })
+        if (showIconPackPicker) IconPackPickerDialog(installedIconPacks, iconPackPackage, whiconsAvailable = whiconsPackAvailable, onSelect = { pack -> iconPackPackage = pack; prefs.edit().putString(KEY_ICON_PACK, pack).apply(); showIconPackPicker = false }, onClose = { showIconPackPicker = false })
         if (showProfiles) ProfilePickerDialog(profiles, activeProfileId,
             onSelect = { p -> activeProfileId=p.id; saveProfiles(context,profiles,p.id); showProfiles=false; activity?.recreate() },
             onAdd = { val id="profile_${System.currentTimeMillis()}"; val name=if(profiles.none { it.name=="Dukra" }) "Dukra" else "Profilis ${profiles.size+1}"; profiles=profiles+LocalProfile(id,name); saveProfiles(context,profiles,activeProfileId) },
@@ -1648,13 +1765,13 @@ private fun SettingsChoiceDialog(title: String, options: List<String>, selected:
 }
 
 @Composable
-private fun IconPackPickerDialog(packs: List<InstalledIconPack>, selectedPackage: String, onSelect: (String) -> Unit, onClose: () -> Unit) {
+private fun IconPackPickerDialog(packs: List<InstalledIconPack>, selectedPackage: String, whiconsAvailable: Boolean, onSelect: (String) -> Unit, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.width(560.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xF21A242C))
             .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(28.dp)).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Icon packs", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
-            Text("Installed separately on this device", color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
+            Text("Built-in and locally imported icon packs", color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
             TvSurface(onClick = { onSelect("") }, modifier = Modifier.fillMaxWidth().height(58.dp),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
                 colors = ClickableSurfaceDefaults.colors(containerColor = if (selectedPackage.isBlank()) Color(0x553D7890) else Color(0x22FFFFFF), focusedContainerColor = LocalAmberPalette.current.focus)) {
@@ -1675,7 +1792,30 @@ private fun IconPackPickerDialog(packs: List<InstalledIconPack>, selectedPackage
                     if (selectedPackage == BUILTIN_CLEAR_PACK) Text("ACTIVE", color = LocalAmberPalette.current.accent, fontSize = 11.sp)
                 }
             }
-            if (packs.isEmpty()) Text("No compatible icon packs found. Install an ADW / Blueprint-compatible pack first.", color = Color.White.copy(alpha = .72f), fontSize = 14.sp)
+            TvSurface(
+                onClick = { if (whiconsAvailable) onSelect(BUILTIN_WHICONS_PACK) },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+                enabled = whiconsAvailable,
+                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = if (selectedPackage == BUILTIN_WHICONS_PACK) Color(0x553D7890) else Color(0x22FFFFFF),
+                    focusedContainerColor = LocalAmberPalette.current.focus,
+                    disabledContainerColor = Color(0x11111111)
+                )
+            ) {
+                Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Whicons · 7,498 white icons", color = Color.White.copy(alpha = if (whiconsAvailable) 1f else .45f), fontSize = 17.sp)
+                        Text(
+                            if (whiconsAvailable) "Imported locally · no Whicons app required" else "Copy Whicons-Private-Icons.zip to Amber TV app storage",
+                            color = Color.White.copy(alpha = .6f),
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (selectedPackage == BUILTIN_WHICONS_PACK) Text("ACTIVE", color = LocalAmberPalette.current.accent, fontSize = 11.sp)
+                }
+            }
+            if (packs.isEmpty()) Text("No other compatible icon packs found.", color = Color.White.copy(alpha = .72f), fontSize = 14.sp)
             packs.forEach { pack ->
                 TvSurface(onClick = { onSelect(pack.packageName) }, modifier = Modifier.fillMaxWidth().height(58.dp),
                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
