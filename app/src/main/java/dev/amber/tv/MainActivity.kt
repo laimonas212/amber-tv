@@ -8,16 +8,21 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Xml
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -95,6 +100,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.googlefonts.Font as DownloadableGoogleFont
+import androidx.compose.ui.text.googlefonts.GoogleFont
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -114,6 +121,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URL
+import java.io.StringReader
+import java.io.File
+import java.util.zip.ZipFile
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -151,7 +161,35 @@ private const val KEY_ICON_NO_BG = "icon_no_adaptive_background"
 private const val KEY_ICON_PACK = "icon_pack_package"
 // Built-in virtual icon pack: every app icon rendered without its background.
 private const val BUILTIN_CLEAR_PACK = "amber.builtin.clear"
+private const val BUILTIN_WHICONS_PACK = "amber.builtin.whicons"
+private const val WHICONS_ARCHIVE_NAME = "Whicons-Private-Icons.zip"
 private const val KEY_FONT = "font_choice"
+
+private val googleFontNames = listOf(
+    "Roboto", "Open Sans", "Montserrat", "Poppins", "Inter",
+    "Lato", "Nunito", "Playfair Display", "Oswald", "Manrope", "DM Sans", "Outfit"
+)
+
+private val googleFontProvider = GoogleFont.Provider(
+    providerAuthority = "com.google.android.gms.fonts",
+    providerPackage = "com.google.android.gms",
+    certificates = R.array.com_google_android_gms_fonts_certs
+)
+
+private fun fontFamilyForChoice(choice: Int): FontFamily = when (choice) {
+    0 -> FontFamily.SansSerif
+    1 -> FontFamily.Serif
+    2 -> FontFamily.Monospace
+    else -> {
+        val googleFont = GoogleFont(googleFontNames.getOrElse(choice - 3) { googleFontNames.first() })
+        FontFamily(
+            DownloadableGoogleFont(googleFont = googleFont, fontProvider = googleFontProvider, weight = FontWeight.Normal),
+            DownloadableGoogleFont(googleFont = googleFont, fontProvider = googleFontProvider, weight = FontWeight.Medium),
+            DownloadableGoogleFont(googleFont = googleFont, fontProvider = googleFontProvider, weight = FontWeight.SemiBold),
+            DownloadableGoogleFont(googleFont = googleFont, fontProvider = googleFontProvider, weight = FontWeight.Bold)
+        )
+    }
+}
 private const val KEY_WALLPAPER = "wallpaper_choice"
 private const val KEY_WALLPAPER_ID = "wallpaper_choice_id"
 private const val KEY_WEATHER = "show_weather"
@@ -286,7 +324,13 @@ private data class InstalledTvApp(val packageName: String, val activityName: Str
 private data class InstalledIconPack(val packageName: String, val label: String)
 
 private fun loadInstalledIconPacks(pm: PackageManager): List<InstalledIconPack> {
-    val actions = listOf("org.adw.launcher.THEMES", "com.novalauncher.THEME", "com.teslacoilsw.launcher.THEME")
+    val actions = listOf(
+        "org.adw.ActivityStarter.THEMES",
+        "org.adw.launcher.THEMES",
+        "com.anddoes.launcher.THEME",
+        "com.novalauncher.THEME",
+        "com.teslacoilsw.launcher.THEME"
+    )
     return actions.flatMap { action ->
         @Suppress("DEPRECATION")
         pm.queryIntentActivities(Intent(action), PackageManager.GET_META_DATA)
@@ -294,7 +338,12 @@ private fun loadInstalledIconPacks(pm: PackageManager): List<InstalledIconPack> 
         val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
         runCatching {
             val res = pm.getResourcesForApplication(pkg)
-            res.assets.open("appfilter.xml").close()
+            val xmlId = res.getIdentifier("appfilter", "xml", pkg)
+            if (xmlId != 0) {
+                res.openRawResource(xmlId).use { }
+            } else {
+                res.assets.open("appfilter.xml").use { }
+            }
             InstalledIconPack(pkg, info.loadLabel(pm)?.toString() ?: pkg)
         }.getOrNull()
     }.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
@@ -305,25 +354,164 @@ private fun currentIconPack(context: Context): String {
     return context.getSharedPreferences("amber_tv_$active", 0).getString(KEY_ICON_PACK, "") ?: ""
 }
 
-private fun themedAppIcon(context: Context, app: InstalledTvApp): Drawable? {
-    val pack = currentIconPack(context).takeIf { it.isNotBlank() && it != BUILTIN_CLEAR_PACK } ?: return null
-    return runCatching {
-        val res = context.packageManager.getResourcesForApplication(pack)
-        val entries = iconPackEntries.getOrPut(pack) {
-            val xml = res.assets.open("appfilter.xml").bufferedReader().use { it.readText() }
-            Regex("""<item\s+component="ComponentInfo\{([^}]+)}"\s+drawable="([^"]+)"\s*/>""", RegexOption.DOT_MATCHES_ALL)
-                .findAll(xml).map { it.groupValues[1] to it.groupValues[2] }.toList()
+private fun whiconsArchiveFile(context: Context): File? =
+    context.getExternalFilesDir(null)?.let { File(it, WHICONS_ARCHIVE_NAME) }
+
+private fun hasWhiconsArchive(context: Context): Boolean =
+    whiconsArchiveFile(context)?.isFile == true
+
+private data class LocalWhiconsIndex(
+    val archivePath: String,
+    val archiveLength: Long,
+    val modifiedAt: Long,
+    val zip: ZipFile,
+    val componentToFile: Map<String, String>
+)
+
+private object LocalWhiconsPack {
+    @Volatile private var cached: LocalWhiconsIndex? = null
+
+    @Synchronized
+    fun open(context: Context): LocalWhiconsIndex? {
+        val file = whiconsArchiveFile(context)?.takeIf { it.isFile } ?: return null
+        cached?.let {
+            if (it.archivePath == file.absolutePath &&
+                it.archiveLength == file.length() &&
+                it.modifiedAt == file.lastModified()
+            ) return it
         }
+
+        val zip = runCatching { ZipFile(file) }.getOrNull() ?: return null
+        val indexEntry = zip.getEntry("index.json")
+        if (indexEntry == null) {
+            zip.close()
+            return null
+        }
+
+        val componentToFile = runCatching {
+            val raw = zip.getInputStream(indexEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val index = JSONObject(raw)
+            val components = index.optJSONObject("component_map") ?: JSONObject()
+            val icons = index.optJSONObject("icons") ?: JSONObject()
+            val iconFiles = HashMap<String, String>(icons.length())
+            for (i in 0 until icons.length()) {
+                val name = icons.names()?.optString(i).orEmpty()
+                val path = icons.optJSONObject(name)?.optString("file").orEmpty()
+                if (name.isNotBlank() && path.startsWith("icons/") && path.endsWith(".webp")) {
+                    iconFiles[name] = path
+                }
+            }
+
+            val mapped = HashMap<String, String>(components.length())
+            for (i in 0 until components.length()) {
+                val component = components.names()?.optString(i).orEmpty()
+                val drawable = components.optString(component).orEmpty()
+                val path = iconFiles[drawable]
+                if (component.isNotBlank() && path != null) mapped[component] = path
+            }
+            mapped
+        }.getOrElse {
+            zip.close()
+            return null
+        }
+
+        if (componentToFile.isEmpty()) {
+            zip.close()
+            return null
+        }
+
+        cached?.zip?.let { runCatching { it.close() } }
+        return LocalWhiconsIndex(
+            archivePath = file.absolutePath,
+            archiveLength = file.length(),
+            modifiedAt = file.lastModified(),
+            zip = zip,
+            componentToFile = componentToFile
+        ).also { cached = it }
+    }
+
+    fun iconBitmap(context: Context, app: InstalledTvApp, size: Int): Bitmap? {
+        val index = open(context) ?: return null
+        val activity = app.activityName
+        val fullActivity = if (activity.startsWith(".")) app.packageName + activity else activity
+        val exactKeys = listOf(
+            "${app.packageName}/$activity",
+            "${app.packageName}/$fullActivity"
+        ).distinct()
+        var path = exactKeys.firstNotNullOfOrNull { index.componentToFile[it] }
+
+        if (path == null) {
+            val simpleActivity = activity.substringAfterLast(".")
+            path = index.componentToFile.entries.firstOrNull {
+                it.key.startsWith(app.packageName + "/") &&
+                    (it.key.endsWith("/$activity") || it.key.endsWith("/$fullActivity") || it.key.endsWith("/$simpleActivity"))
+            }?.value
+        }
+        if (path == null) {
+            path = index.componentToFile.entries.firstOrNull { it.key.startsWith(app.packageName + "/") }?.value
+        }
+        val entry = path?.let { index.zip.getEntry(it) } ?: return null
+        val decoded = runCatching {
+            index.zip.getInputStream(entry).use { input ->
+                BitmapFactory.decodeStream(input)
+            }
+        }.getOrNull() ?: return null
+        return if (decoded.width == size && decoded.height == size) decoded
+        else Bitmap.createScaledBitmap(decoded, size, size, true)
+    }
+}
+
+private fun readIconPackEntries(pm: PackageManager, packageName: String): List<Pair<String, String>> {
+    val res = pm.getResourcesForApplication(packageName)
+    val xml = runCatching {
+        val xmlId = res.getIdentifier("appfilter", "xml", packageName)
+        if (xmlId != 0) {
+            res.openRawResource(xmlId).bufferedReader().use { it.readText() }
+        } else {
+            res.assets.open("appfilter.xml").bufferedReader().use { it.readText() }
+        }
+    }.getOrElse { return emptyList() }
+
+    val parser = Xml.newPullParser()
+    parser.setInput(StringReader(xml))
+    val entries = ArrayList<Pair<String, String>>()
+    var event = parser.eventType
+    while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+        if (event == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name.equals("item", ignoreCase = true)) {
+            val component = parser.getAttributeValue(null, "component")
+            val drawable = parser.getAttributeValue(null, "drawable")
+            if (!component.isNullOrBlank() && !drawable.isNullOrBlank()) {
+                val normalized = component.substringAfter("ComponentInfo{", component).substringBefore("}").trim()
+                entries.add(normalized to drawable)
+            }
+        }
+        event = parser.next()
+    }
+    return entries
+}
+
+private fun themedAppIcon(context: Context, app: InstalledTvApp): Drawable? {
+    val pack = currentIconPack(context).takeIf { it.isNotBlank() && it != BUILTIN_CLEAR_PACK && it != BUILTIN_WHICONS_PACK } ?: return null
+    return runCatching {
+        val pm = context.packageManager
+        val res = pm.getResourcesForApplication(pack)
+        val entries = iconPackEntries.getOrPut(pack) { readIconPackEntries(pm, pack) }
         val exact = app.packageName + "/" + app.activityName
+        val simpleActivity = app.activityName.substringAfterLast(".")
         val name = entries.firstOrNull { it.first == exact || it.first == "/" + app.activityName }?.second
             ?: entries.firstOrNull { it.first.startsWith(app.packageName + "/") }?.second
+            ?: entries.firstOrNull { it.first.endsWith("/$simpleActivity") }?.second
             ?: return@runCatching null
         val id = res.getIdentifier(name, "drawable", pack).takeIf { it != 0 } ?: res.getIdentifier(name, "mipmap", pack)
         if (id == 0) null else res.getDrawable(id, null)
     }.getOrNull()
 }
 private fun appIconBitmap(context: Context, app: InstalledTvApp, removeAdaptiveBackground: Boolean, size: Int = 160): Bitmap {
-    val clearPack = currentIconPack(context) == BUILTIN_CLEAR_PACK
+    val selectedPack = currentIconPack(context)
+    if (selectedPack == BUILTIN_WHICONS_PACK) {
+        LocalWhiconsPack.iconBitmap(context, app, size)?.let { return it }
+    }
+    val clearPack = selectedPack == BUILTIN_CLEAR_PACK
     val strip = removeAdaptiveBackground || clearPack
     val baseDrawable = themedAppIcon(context, app) ?: app.icon
     // Draw from a private copy so background icon rendering never races with other screens sharing the Drawable.
@@ -537,7 +725,7 @@ private fun SettingsToggleRow(title: String, hint: String, glyph: String, checke
     SettingsGlassRow(title, if (checked) "On" else "Off", hint, glyph, onClick = onToggle, trailing = { LiquidSwitch(checked) })
 }
 
-private enum class Screen { HOME, SETTINGS, WALLPAPERS, AMBIENT, LAUNCHER, ALL_APPS, MANAGE_DOCK }
+private enum class Screen { HOME, WEATHER, SETTINGS, WALLPAPERS, AMBIENT, LAUNCHER, ALL_APPS, MANAGE_DOCK }
 private data class AmberPalette(val surface: Color, val focus: Color, val accent: Color, val border: Color, val text: Color, val mutedText: Color)
 private val LocalAmberPalette = androidx.compose.runtime.staticCompositionLocalOf { AmberPalette(Color(0xB31A242B), Color(0xB34C6578), Color(0xFF78B7FF), Color(0x55FFFFFF), Color.White, Color.White.copy(alpha = .58f)) }
 
@@ -549,27 +737,269 @@ private fun loadInstalledTvApps(pm: PackageManager): List<InstalledTvApp> {
     }
     val apps = resolved.mapNotNull { info ->
         val a = info.activityInfo ?: return@mapNotNull null
-        InstalledTvApp(a.packageName, a.name, info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: a.packageName, info.loadIcon(pm))
+        // Some TV/system packages expose broken labels or icons; one bad result must not
+        // prevent the launcher from displaying every other installed app.
+        val label = runCatching { info.loadLabel(pm)?.toString() }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: a.packageName
+        val icon = runCatching { info.loadIcon(pm) }.getOrElse { pm.defaultActivityIcon }
+        InstalledTvApp(a.packageName, a.name, label, icon)
     }.filter { it.packageName != "dev.amber.tv" }.distinctBy { it.packageName }
     val preferred = listOf("com.stremio.one","com.netflix.ninja","com.disney.disneyplus","com.google.android.youtube.tv","com.apple.atve.androidtv.appletv","com.amazon.amazonvideo.livingroom","lt.lrt.epika","lt.go3.android.tv","com.wbd.stream","com.plexapp.android","lt.telia.tv","com.spotify.tv.android")
     return apps.sortedWith(compareBy<InstalledTvApp> { val i = preferred.indexOf(it.packageName); if (i < 0) Int.MAX_VALUE else i }.thenBy { it.label.lowercase() })
 }
 
 private data class WeatherInfo(val temperature: Int, val code: Int)
-
-private suspend fun fetchWeather(): WeatherInfo? = withContext(Dispatchers.IO) {
-    runCatching {
-        val connection = URL("https://api.open-meteo.com/v1/forecast?latitude=54.75&longitude=25.25&current=temperature_2m,weather_code&timezone=Europe%2FVilnius").openConnection().apply { connectTimeout = 5000; readTimeout = 5000 }
-        val json = JSONObject(connection.getInputStream().bufferedReader().use { it.readText() })
-        val current = json.getJSONObject("current")
-        WeatherInfo(current.getDouble("temperature_2m").toInt(), current.getInt("weather_code"))
-    }.getOrNull()
+private data class WeatherCity(val name:String,val latitude:Double,val longitude:Double,val timezone:String="auto")
+private data class WeatherHour(val time:String,val temperature:Int,val code:Int,val rain:Int)
+private data class WeatherDay(val date:String,val min:Int,val max:Int,val code:Int,val rain:Int,val sunrise:String,val sunset:String)
+private data class WeatherStationData(val current:WeatherInfo,val apparent:Int,val humidity:Int,val wind:Int,val windDirection:Int,val uv:Double,val hours:List<WeatherHour>,val days:List<WeatherDay>)
+private val defaultWeatherCity=WeatherCity("Vilnius",54.6872,25.2797,"Europe/Vilnius")
+private const val KEY_WEATHER_CITIES="weather_cities"
+private const val KEY_WEATHER_BACKGROUND="weather_background"
+private fun loadWeatherCities(p:android.content.SharedPreferences):List<WeatherCity> {
+ val raw=p.getString(KEY_WEATHER_CITIES,null) ?: return listOf(defaultWeatherCity)
+ return runCatching { val a=org.json.JSONArray(raw);(0 until a.length()).map { i->val o=a.getJSONObject(i);WeatherCity(o.getString("name"),o.getDouble("latitude"),o.getDouble("longitude"),o.optString("timezone","auto")) }.ifEmpty { listOf(defaultWeatherCity) } }.getOrDefault(listOf(defaultWeatherCity))
+}
+private fun saveWeatherCities(p:android.content.SharedPreferences,c:List<WeatherCity>) { val a=org.json.JSONArray();c.forEach { a.put(JSONObject().put("name",it.name).put("latitude",it.latitude).put("longitude",it.longitude).put("timezone",it.timezone)) };p.edit().putString(KEY_WEATHER_CITIES,a.toString()).apply() }
+private fun weatherDescription(code:Int)=when(code){0->"Clear sky";1->"Mainly clear";2->"Partly cloudy";3->"Overcast";45,48->"Fog";in 51..57->"Drizzle";in 61..67->"Rain";in 71..77->"Snowfall";in 80..82->"Rain showers";in 85..86->"Snow showers";in 95..99->"Thunderstorm";else->"Weather conditions"}
+private fun weatherGlyph(code:Int)=when(code){0->"☀";1,2->"⛅";3->"☁";45,48->"≋";in 51..67->"🌧";in 71..86->"❄";in 95..99->"⛈";else->"☁"}
+private suspend fun geocodeWeatherCities(query:String):List<WeatherCity> = withContext(Dispatchers.IO) {
+ runCatching {
+  val q=java.net.URLEncoder.encode(query,"UTF-8")
+  val url=URL("https://geocoding-api.open-meteo.com/v1/search?name="+q+"&count=12&language=en&format=json")
+  val json=JSONObject(url.openConnection().apply { connectTimeout=7000;readTimeout=8000 }.getInputStream().bufferedReader().use { it.readText() })
+  val results=json.optJSONArray("results") ?: return@runCatching emptyList()
+  (0 until results.length()).map { i ->
+   val o=results.getJSONObject(i)
+   val name=o.optString("name")
+   val region=o.optString("admin1")
+   WeatherCity(if(region.isNotBlank() && !name.equals(region,true)) "$name, $region" else name,
+    o.getDouble("latitude"),o.getDouble("longitude"),o.optString("timezone","auto"))
+  }.distinctBy { it.name.lowercase() }
+ }.getOrDefault(emptyList())
 }
 
+private suspend fun fetchWeatherStation(city:WeatherCity):WeatherStationData?=withContext(Dispatchers.IO){ runCatching {
+ val tz=java.net.URLEncoder.encode(city.timezone,"UTF-8")
+ val url="https://api.open-meteo.com/v1/forecast?latitude="+city.latitude+"&longitude="+city.longitude+"&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m&hourly=temperature_2m,precipitation_probability,weather_code,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max&forecast_days=16&timezone="+tz
+ val conn=URL(url).openConnection().apply{connectTimeout=8000;readTimeout=10000;setRequestProperty("User-Agent","AmberTV/1.0")}
+ val j=JSONObject(conn.getInputStream().bufferedReader().use{it.readText()});val c=j.getJSONObject("current");val h=j.getJSONObject("hourly");val d=j.getJSONObject("daily");val times=h.getJSONArray("time");val currentTime=c.optString("time");var start=0
+ for(i in 0 until times.length())if(times.getString(i)>=currentTime){start=i;break}
+ val hours=(start until minOf(start+24,times.length())).map{i->WeatherHour(times.getString(i),h.getJSONArray("temperature_2m").getDouble(i).toInt(),h.getJSONArray("weather_code").getInt(i),h.getJSONArray("precipitation_probability").optInt(i))}
+ val days=(0 until d.getJSONArray("time").length()).map{i->WeatherDay(d.getJSONArray("time").getString(i),d.getJSONArray("temperature_2m_min").getDouble(i).toInt(),d.getJSONArray("temperature_2m_max").getDouble(i).toInt(),d.getJSONArray("weather_code").getInt(i),d.getJSONArray("precipitation_probability_max").optInt(i),d.getJSONArray("sunrise").getString(i),d.getJSONArray("sunset").getString(i))}
+ WeatherStationData(WeatherInfo(c.getDouble("temperature_2m").toInt(),c.getInt("weather_code")),c.optDouble("apparent_temperature").toInt(),c.optInt("relative_humidity_2m"),c.optDouble("wind_speed_10m").toInt(),c.optInt("wind_direction_10m"),h.optJSONArray("uv_index")?.optDouble(start)?:0.0,hours,days)
+ }.getOrNull() }
 @Composable
 private fun WeatherChip(info: WeatherInfo) {
     val icon = when (info.code) { 0 -> "☀"; 1, 2 -> "◐"; 3 -> "☁"; 45, 48 -> "≋"; in 51..67 -> "☂"; in 71..86 -> "❄"; in 95..99 -> "⚡"; else -> "☁" }
     Text(icon + "  " + info.temperature + "°  Vilnius", color = Color.White.copy(alpha = .9f), fontSize = 16.sp, fontWeight = FontWeight.Light)
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun WeatherAction(label:String,onClick:()->Unit,onRight:(()->Unit)?=null) {
+    TvSurface(onClick=onClick,modifier=Modifier.onPreviewKeyEvent { event ->
+        if(onRight!=null && event.type==KeyEventType.KeyDown && event.key==Key.DirectionRight) { onRight(); true } else false
+    },shape=ClickableSurfaceDefaults.shape(RoundedCornerShape(18.dp)),
+        colors=ClickableSurfaceDefaults.colors(containerColor=Color.White.copy(alpha=.09f),focusedContainerColor=Color.White.copy(alpha=.23f))) {
+        Text(label,color=Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(horizontal=15.dp,vertical=11.dp))
+    }
+}
+
+@Composable
+private fun WeatherStat(label:String,value:String,glyph:String) {
+    var focused by remember { mutableStateOf(false) }
+    Column(Modifier.clip(RoundedCornerShape(18.dp))
+        .background(if(focused) Color.White.copy(alpha=.16f) else Color.White.copy(alpha=.075f))
+        .border(if(focused) 1.dp else 0.dp,Color.White.copy(alpha=if(focused) .42f else 0f),RoundedCornerShape(18.dp))
+        .onFocusChanged { focused=it.isFocused }.focusable()
+        .padding(horizontal=15.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+        Text(glyph+"  "+label,color=Color.White.copy(alpha=.62f),fontSize=11.sp)
+        Text(value,color=Color.White,fontSize=19.sp,fontWeight=FontWeight.Medium)
+    }
+}
+
+@Composable
+@OptIn(ExperimentalTvMaterial3Api::class)
+private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:Int,onTab:(Int)->Unit,onCities:()->Unit,
+    backgroundMode:Int,onBackgroundMode:(Int)->Unit,onBack:()->Unit) {
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    LaunchedEffect(Unit) { while(true) { now=LocalDateTime.now();delay(60_000L) } }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start=68.dp,end=68.dp,top=28.dp,bottom=26.dp)) {
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+            Column {
+                Text("AMBER WEATHER",color=Color.White.copy(alpha=.62f),fontSize=12.sp,letterSpacing=3.sp,fontWeight=FontWeight.SemiBold)
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Text(city.name,color=Color.White,fontSize=30.sp,fontWeight=FontWeight.Medium)
+                    Text(now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")),color=Color.White.copy(alpha=.64f),fontSize=15.sp)
+                }
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                WeatherAction("⌖  CITIES",onCities,onRight=onBack)
+                WeatherAction("←  HOME",onBack)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+            listOf("TODAY","16 DAYS","MONTH").forEachIndexed { index,label ->
+                TvSurface(onClick={onTab(index)},shape=ClickableSurfaceDefaults.shape(RoundedCornerShape(22.dp)),
+                    colors=ClickableSurfaceDefaults.colors(containerColor=if(tab==index) Color.White.copy(alpha=.20f) else Color.White.copy(alpha=.055f),focusedContainerColor=Color.White.copy(alpha=.26f))) {
+                    Text(label,color=Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold,letterSpacing=1.1.sp,modifier=Modifier.padding(horizontal=21.dp,vertical=11.dp))
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text("WALLPAPER",color=Color.White.copy(alpha=.48f),fontSize=10.sp)
+            listOf("HOME","AMBER","DYNAMIC").forEachIndexed { i,label ->
+                WeatherAction(label, onClick = { onBackgroundMode(i) })
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        if(data==null) {
+            Box(Modifier.fillMaxWidth().height(360.dp),contentAlignment=Alignment.Center) {
+                Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Text("☁",fontSize=54.sp,color=Color.White)
+                    Text("Weather data is loading…",fontSize=22.sp,color=Color.White)
+                    Text("Amber Weather will retry automatically.",fontSize=14.sp,color=Color.White.copy(alpha=.6f))
+                }
+            }
+        } else when(tab) {
+            0 -> Row(Modifier.fillMaxWidth().height(390.dp),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
+                Column(Modifier.weight(1f).fillMaxHeight(),verticalArrangement=Arrangement.Center) {
+                    Text(weatherGlyph(data.current.code),fontSize=72.sp,color=Color.White)
+                    Text("${data.current.temperature}°",fontSize=90.sp,lineHeight=96.sp,color=Color.White,fontWeight=FontWeight.Light)
+                    Text(weatherDescription(data.current.code),fontSize=23.sp,color=Color.White,fontWeight=FontWeight.Medium)
+                    Text("Feels like ${data.apparent}°",fontSize=15.sp,color=Color.White.copy(alpha=.66f))
+                    Spacer(Modifier.height(18.dp))
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        WeatherStat("HUMIDITY","${data.humidity}%","◌")
+                        WeatherStat("WIND","${data.wind} km/h","↗")
+                        WeatherStat("UV INDEX",String.format("%.1f",data.uv),"☼")
+                    }
+                }
+                Column(Modifier.weight(1.55f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text("NEXT 24 HOURS",color=Color.White.copy(alpha=.66f),fontSize=11.sp,letterSpacing=2.sp)
+                    LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(vertical=8.dp)) {
+                        items(data.hours.take(14)) { hour ->
+                            var focused by remember(hour.time) { mutableStateOf(false) }
+                            Column(Modifier.width(78.dp).onFocusChanged { focused=it.isFocused }.focusable()
+                                .clip(RoundedCornerShape(17.dp)).background(if(focused) Color.White.copy(alpha=.17f) else Color.White.copy(alpha=.075f))
+                                .border(if(focused) 1.dp else 0.dp,Color.White.copy(alpha=if(focused) .42f else 0f),RoundedCornerShape(17.dp))
+                                .padding(vertical=14.dp,horizontal=6.dp),
+                                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                Text(hour.time.substringAfter("T").take(5),color=Color.White.copy(alpha=.65f),fontSize=11.sp)
+                                Text(weatherGlyph(hour.code),fontSize=23.sp,color=Color.White)
+                                Text("${hour.temperature}°",color=Color.White,fontSize=19.sp,fontWeight=FontWeight.Medium)
+                                Text("${hour.rain}%",color=Color(0xFF9CD9FF),fontSize=10.sp)
+                            }
+                        }
+                    }
+                    val today=data.days.firstOrNull()
+                    if(today!=null) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(Color.White.copy(alpha=.075f)).padding(17.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+                        Column { Text("SUNRISE",fontSize=10.sp,color=Color.White.copy(alpha=.58f));Text(today.sunrise.substringAfter("T").take(5),fontSize=20.sp,color=Color.White) }
+                        Text("☀",fontSize=27.sp,color=Color(0xFFFFD477))
+                        Column(horizontalAlignment=Alignment.End) { Text("SUNSET",fontSize=10.sp,color=Color.White.copy(alpha=.58f));Text(today.sunset.substringAfter("T").take(5),fontSize=20.sp,color=Color.White) }
+                    }
+                    WeatherStat("WIND DIRECTION","${data.windDirection}°","🧭")
+                }
+            }
+            1 -> Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                Text("16-DAY FORECAST",color=Color.White.copy(alpha=.62f),fontSize=11.sp,letterSpacing=2.sp)
+                data.days.forEachIndexed { index,day ->
+                    var focused by remember(day.date) { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().height(52.dp).onFocusChanged { focused=it.isFocused }.focusable()
+                        .clip(RoundedCornerShape(15.dp)).background(if(focused) Color.White.copy(alpha=.18f) else Color.White.copy(alpha=if(index==0) .13f else .055f))
+                        .border(if(focused) 1.dp else 0.dp,Color.White.copy(alpha=if(focused) .42f else 0f),RoundedCornerShape(15.dp)).padding(horizontal=16.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Text(if(index==0) "Today" else runCatching { java.time.LocalDate.parse(day.date).dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() } }.getOrDefault(day.date),
+                            color=Color.White,fontSize=15.sp,modifier=Modifier.width(118.dp))
+                        Text(weatherGlyph(day.code),fontSize=24.sp,color=Color.White)
+                        Text(weatherDescription(day.code),fontSize=12.sp,color=Color.White.copy(alpha=.68f),modifier=Modifier.weight(1f))
+                        Text("${day.rain}%",color=Color(0xFF9CD9FF),fontSize=12.sp,modifier=Modifier.width(40.dp))
+                        Text("${day.min}°",color=Color.White.copy(alpha=.58f),fontSize=15.sp)
+                        Box(Modifier.width(140.dp).height(7.dp).clip(CircleShape).background(Color.White.copy(alpha=.12f))) {
+                            Box(Modifier.fillMaxWidth(((day.max-day.min+8).coerceIn(5,35))/35f).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(Color(0xFF7CC8FF),Color(0xFFFFC46B)))))
+                        }
+                        Text("${day.max}°",color=Color.White,fontSize=15.sp)
+                    }
+                }
+            }
+            else -> WeatherMonthView(data.days)
+        }
+    }
+}
+
+@Composable
+private fun WeatherMonthView(days:List<WeatherDay>) {
+    val today=remember { java.time.LocalDate.now() }
+    val start=today.withDayOfMonth(1);val total=today.lengthOfMonth();val offset=start.dayOfWeek.value%7
+    Column(Modifier.fillMaxWidth().height(470.dp),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+        Text(today.format(DateTimeFormatter.ofPattern("MMMM yyyy")),color=Color.White,fontSize=24.sp,fontWeight=FontWeight.Medium)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+            listOf("SUN","MON","TUE","WED","THU","FRI","SAT").forEach { Text(it,color=Color.White.copy(alpha=.52f),fontSize=10.sp,modifier=Modifier.weight(1f)) }
+        }
+        val rows=(offset+total+6)/7
+        Column(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            repeat(rows) { week -> Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                repeat(7) { col ->
+                    val n=week*7+col-offset+1
+                    val forecast=days.firstOrNull { d -> runCatching { val date=java.time.LocalDate.parse(d.date);date.dayOfMonth==n && date.month==today.month }.getOrDefault(false) }
+                    var focused by remember(n) { mutableStateOf(false) }
+                    Column(Modifier.weight(1f).fillMaxHeight().onFocusChanged { focused=it.isFocused }.focusable()
+                        .clip(RoundedCornerShape(11.dp)).background(if(focused) Color.White.copy(alpha=.18f) else if(n==today.dayOfMonth) Color.White.copy(alpha=.16f) else Color.White.copy(alpha=.055f))
+                        .border(if(focused) 1.dp else 0.dp,Color.White.copy(alpha=if(focused) .42f else 0f),RoundedCornerShape(11.dp)).padding(7.dp),
+                        verticalArrangement=Arrangement.SpaceBetween) {
+                        if(n in 1..total) {
+                            Text(n.toString(),color=Color.White,fontSize=12.sp)
+                            Text(forecast?.let { weatherGlyph(it.code) } ?: "·",color=Color.White,fontSize=18.sp)
+                            Text(forecast?.let { "${it.max}°/${it.min}°" } ?: "—",color=Color.White.copy(alpha=.65f),fontSize=10.sp,maxLines=1)
+                        }
+                    }
+                }
+            } }
+        }
+        val lastForecastDate=days.lastOrNull()?.date?.let { runCatching { java.time.LocalDate.parse(it).format(DateTimeFormatter.ofPattern("d MMM")) }.getOrNull() }
+        Text(lastForecastDate?.let { "Forecast data available through $it. Later dates are outside the reliable forecast window." } ?: "Forecast data is temporarily unavailable.",color=Color.White.copy(alpha=.48f),fontSize=10.sp)
+    }
+}
+
+@Composable
+private fun WeatherCityDialog(cities:List<WeatherCity>,selected:Int,onSelect:(Int)->Unit,onAdd:(WeatherCity)->Unit,onRemove:(Int)->Unit,onClose:()->Unit) {
+    val options=listOf(WeatherCity("Vilnius",54.6872,25.2797,"Europe/Vilnius"),WeatherCity("Kaunas",54.8985,23.9036,"Europe/Vilnius"),
+        WeatherCity("Klaipėda",55.7033,21.1443,"Europe/Vilnius"),WeatherCity("Riga",56.9496,24.1052,"Europe/Riga"),
+        WeatherCity("Tallinn",59.437,24.7536,"Europe/Tallinn"),WeatherCity("Warsaw",52.2297,21.0122,"Europe/Warsaw"),
+        WeatherCity("London",51.5072,-.1276,"Europe/London"),WeatherCity("Berlin",52.52,13.405,"Europe/Berlin"),
+        WeatherCity("Paris",48.8566,2.3522,"Europe/Paris"),WeatherCity("New York",40.7128,-74.006,"America/New_York"),
+        WeatherCity("Antalya",36.8969,30.7133,"Europe/Istanbul"),WeatherCity("Limassol",34.7071,33.0226,"Asia/Nicosia"))
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf(options) }
+    var searching by remember { mutableStateOf(false) }
+    val scope=rememberCoroutineScope()
+    Dialog(onDismissRequest=onClose) {
+        Column(Modifier.width(550.dp).clip(RoundedCornerShape(26.dp)).background(Color(0xF21A252E)).border(1.dp,Color.White.copy(alpha=.16f),RoundedCornerShape(26.dp)).padding(24.dp),
+            verticalArrangement=Arrangement.spacedBy(11.dp)) {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+                Text("Weather cities",color=Color.White,fontSize=24.sp,fontWeight=FontWeight.SemiBold);WeatherAction("DONE",onClose)
+            }
+            cities.forEachIndexed { i,c ->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+                    WeatherAction((if(i==selected) "✓  " else "")+c.name, onClick = { onSelect(i) })
+                    if(cities.size>1) WeatherAction("REMOVE", onClick = { onRemove(i) })
+                }
+            }
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value=query,onValueChange={query=it},label={Text("Search any city",color=Color.White.copy(alpha=.7f))},singleLine=true,modifier=Modifier.weight(1f))
+                WeatherAction(if(searching) "…" else "SEARCH", onClick = {
+                    if(query.isNotBlank()) scope.launch { searching=true; results=geocodeWeatherCities(query); searching=false }
+                })
+            }
+            LazyColumn(Modifier.heightIn(max=180.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                items(results.filter { c -> cities.none { it.name.equals(c.name,true) } },key={it.name+it.latitude}) { c ->
+                    WeatherAction("+  " + c.name, onClick = { onAdd(c) })
+                }
+            }
+            if(results.isEmpty() && !searching) Text("No matching city. Try another spelling.",color=Color.White.copy(alpha=.55f),fontSize=11.sp)
+        }
+    }
 }
 
 @Composable
@@ -600,6 +1030,7 @@ private fun AmberHome() {
     var iconPackPackage by remember { mutableStateOf(prefs.getString(KEY_ICON_PACK, "") ?: "") }
     var showIconPackPicker by remember { mutableStateOf(false) }
     var installedIconPacks by remember { mutableStateOf<List<InstalledIconPack>>(emptyList()) }
+    var whiconsPackAvailable by remember { mutableStateOf(hasWhiconsArchive(context)) }
     var fontChoice by remember { mutableIntStateOf(prefs.getInt(KEY_FONT, 0)) }
     var wallpaperItems by remember {
         mutableStateOf(runCatching { parseWallpaperCatalog(prefs.getString(KEY_WALLPAPER_CACHE, null).orEmpty()) }.getOrDefault(emptyList()))
@@ -646,6 +1077,12 @@ private fun AmberHome() {
         dockScroller.stiffness = 380f
     }
     var weather by remember { mutableStateOf<WeatherInfo?>(null) }
+    var weatherCities by remember { mutableStateOf(loadWeatherCities(prefs)) }
+    var selectedWeatherCity by remember { mutableIntStateOf(prefs.getInt("weather_selected_city",0).coerceIn(0,weatherCities.lastIndex)) }
+    var weatherStation by remember { mutableStateOf<WeatherStationData?>(null) }
+    var weatherTab by remember { mutableIntStateOf(0) }
+    var showCityPicker by remember { mutableStateOf(false) }
+    var weatherBackgroundMode by remember { mutableIntStateOf(prefs.getInt(KEY_WEATHER_BACKGROUND,0).coerceIn(0,2)) }
     var wakeRefreshTick by remember { mutableIntStateOf(0) }
     // Android TV's POWER button usually suspends the display without killing this process.
     // Listen for the screen waking so remote services refresh immediately instead of waiting for the next timer.
@@ -689,20 +1126,11 @@ private fun AmberHome() {
     fun launch(app: InstalledTvApp) {
         runCatching { context.startActivity(Intent(Intent.ACTION_MAIN).setClassName(app.packageName, app.activityName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
-    BackHandler(showAddDockDialog || dockActionPackage != null || movingDockPackage != null || screen != Screen.HOME || dockWiggle) {
-        when { showAddDockDialog -> showAddDockDialog = false; dockActionPackage != null -> dockActionPackage = null; movingDockPackage != null -> movingDockPackage = null; dockWiggle -> dockWiggle = false; else -> screen = if (screen == Screen.MANAGE_DOCK) Screen.SETTINGS else Screen.HOME }
+    BackHandler(showCityPicker || showAddDockDialog || dockActionPackage != null || movingDockPackage != null || screen != Screen.HOME || dockWiggle) {
+        when { showCityPicker -> showCityPicker = false; showAddDockDialog -> showAddDockDialog = false; dockActionPackage != null -> dockActionPackage = null; movingDockPackage != null -> movingDockPackage = null; dockWiggle -> dockWiggle = false; else -> screen = if (screen == Screen.MANAGE_DOCK) Screen.SETTINGS else Screen.HOME }
     }
-    // Retry weather more frequently after failures; use a longer interval once it works.
-    LaunchedEffect(showWeather, wakeRefreshTick) {
-        if (showWeather) {
-            while (true) {
-                val result = fetchWeather()
-                weather = result
-                delay(if (result == null) 2 * 60 * 1000L else 30 * 60 * 1000L)
-            }
-        } else {
-            weather = null
-        }
+    LaunchedEffect(showWeather,wakeRefreshTick,selectedWeatherCity,weatherCities,screen) {
+        if(showWeather || screen==Screen.WEATHER) while(true) { val result=fetchWeatherStation(weatherCities.getOrNull(selectedWeatherCity)?:defaultWeatherCity);weatherStation=result;weather=result?.current;delay(if(result==null)120_000L else 20*60_000L) } else { weather=null;weatherStation=null }
     }
     // Dismiss the splash as soon as the apps are ready (was a fixed 1.8 s delay); hard cap as a safety net.
     LaunchedEffect(appsLoaded) { if (appsLoaded) { delay(450); splashVisible = false } }
@@ -728,22 +1156,40 @@ private fun AmberHome() {
             delay(if (remote.isEmpty()) 2 * 60 * 1000L else 15 * 60 * 1000L)
         }
     }
-    val font = when (fontChoice) { 1 -> FontFamily.Serif; 2 -> FontFamily.Monospace; else -> FontFamily.SansSerif }
+    val font = remember(fontChoice) { fontFamilyForChoice(fontChoice) }
 
     CompositionLocalProvider(LocalAmberPalette provides AmberPalette(glassSurface, glassFocus, accentColors[accentChoice], if (themeMode == 1) Color.White.copy(alpha = .9f) else Color.White.copy(alpha = .38f), if (themeMode == 1) Color(0xFF17232C) else Color.White, if (themeMode == 1) Color(0xFF52616A) else Color.White.copy(alpha = .58f))) {
     Box(Modifier.fillMaxSize().background(surfaceColors[surfaceChoice])) {
-        wallpaperItems.getOrNull(wallpaperChoice)?.let { wallpaper ->
-            HomeWallpaper(wallpaper.url, desktopKenBurns, desktopKenBurnsSpeed, desktopKenBurnsZoom) { homeScroller.isMoving.value || dockScroller.isMoving.value }
+        if(screen==Screen.HOME || (screen==Screen.WEATHER && weatherBackgroundMode==0)) wallpaperItems.getOrNull(wallpaperChoice)?.let { wallpaper ->
+            HomeWallpaper(wallpaper.url,desktopKenBurns,desktopKenBurnsSpeed,desktopKenBurnsZoom){homeScroller.isMoving.value||dockScroller.isMoving.value}
+        } else if(screen==Screen.WEATHER && weatherBackgroundMode==1) {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF244D69),Color(0xFF162F43),Color(0xFF101820)))))
+        } else if(screen==Screen.WEATHER && weatherBackgroundMode==2) {
+            val code=weatherStation?.current?.code?:0
+            val url=when { code in 51..67 || code in 80..82 -> "https://images.unsplash.com/photo-1519692933481-e162a57d6721?w=2400"; code in 71..86 -> "https://images.unsplash.com/photo-1418985991508-e47386d96a71?w=2400"; code in 95..99 -> "https://images.unsplash.com/photo-1500673922987-e212871fec22?w=2400"; else -> "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?w=2400" }
+            AsyncImage(url,"Weather wallpaper",Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(Color(0x990B121A)))
         }
         AnimatedContent(
             targetState = screen,
             transitionSpec = {
-                (fadeIn(tween(260, easing = FastOutSlowInEasing)) + scaleIn(initialScale = .94f, animationSpec = spring(dampingRatio = .72f, stiffness = 260f))) togetherWith
-                    (fadeOut(tween(160)) + scaleOut(targetScale = 1.03f, animationSpec = tween(200, easing = FastOutSlowInEasing)))
+                if (targetState == Screen.WEATHER) {
+                    (slideInHorizontally(initialOffsetX = { -it }, animationSpec = tween(420, easing = FastOutSlowInEasing)) + fadeIn(tween(300))) togetherWith
+                        (slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(380, easing = FastOutSlowInEasing)) + fadeOut(tween(260)))
+                } else if (initialState == Screen.WEATHER) {
+                    (slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(420, easing = FastOutSlowInEasing)) + fadeIn(tween(300))) togetherWith
+                        (slideOutHorizontally(targetOffsetX = { -it }, animationSpec = tween(380, easing = FastOutSlowInEasing)) + fadeOut(tween(260)))
+                } else {
+                    (fadeIn(tween(260, easing = FastOutSlowInEasing)) + scaleIn(initialScale = .94f, animationSpec = spring(dampingRatio = .72f, stiffness = 260f))) togetherWith
+                        (fadeOut(tween(160)) + scaleOut(targetScale = 1.03f, animationSpec = tween(200, easing = FastOutSlowInEasing)))
+                }
             },
             label = "amber-screen-transition"
         ) { activeScreen ->
         when (activeScreen) {
+            Screen.WEATHER -> WeatherStationScreen(city=weatherCities.getOrNull(selectedWeatherCity)?:defaultWeatherCity,data=weatherStation,tab=weatherTab,
+                onTab={weatherTab=it},onCities={showCityPicker=true},backgroundMode=weatherBackgroundMode,
+                onBackgroundMode={weatherBackgroundMode=it;prefs.edit().putInt(KEY_WEATHER_BACKGROUND,it).apply()},onBack={screen=Screen.HOME})
             Screen.HOME -> {
                 val homeApps = dock.mapNotNull { p -> apps.find { it.packageName == p } }
                 if (homeLayout == 0) {
@@ -824,7 +1270,8 @@ private fun AmberHome() {
                                                 }
                                                 dockScroller.follow(app.packageName, lazyIndex, 0.62f)
                                             },
-                                            onMove = { delta -> moveDockItem(index, delta) }
+                                            onLeftEdge = { screen = Screen.WEATHER },
+onMove = { delta -> moveDockItem(index, delta) }
                                         )
                                     }
                                     item(key = "dock_add_button") {
@@ -879,6 +1326,7 @@ private fun AmberHome() {
                                     }) {
                                         ListAppEntry(app, homeSide, homeContentMode, homeIconPosition, homeIconSize, homeFontSize, iconMode, removeIconBackground, font,
                                             wiggle = dockWiggle, isMoving = movingDockPackage == app.packageName,
+                                            itemIndex = lazyIndex, onLeftEdge = { screen = Screen.WEATHER },
                                             onClick = { if (movingDockPackage == app.packageName) movingDockPackage = null else launch(app) },
                                             onLongPress = { dockActionPackage = app.packageName },
                                             onMove = { delta -> moveDockItem(index, delta) },
@@ -886,7 +1334,7 @@ private fun AmberHome() {
                                     }
                                 }
                                 item(key = "home_add_app") {
-                                    ListAddEntry(homeSide, homeFontSize, onClick = { showAddDockDialog = true },
+                                    ListAddEntry(homeSide, homeFontSize, homeIconSize, onClick = { showAddDockDialog = true },
                                         onFocused = { homeScroller.follow("home_add_app", homeApps.size, 0.34f) })
                                 }
                             }
@@ -971,13 +1419,20 @@ private fun AmberHome() {
                 { index, delta -> val target = index + delta; if (target in dock.indices) { val next = dock.toMutableList(); val item = next.removeAt(index); next.add(target, item); saveDock(next) } })
         }
         }
+        if (showCityPicker) WeatherCityDialog(
+            cities=weatherCities,selected=selectedWeatherCity,
+            onSelect={selectedWeatherCity=it;prefs.edit().putInt("weather_selected_city",it).apply();showCityPicker=false},
+            onAdd={city -> if(weatherCities.none{it.name.equals(city.name,true)}){weatherCities=weatherCities+city;saveWeatherCities(prefs,weatherCities);selectedWeatherCity=weatherCities.lastIndex;prefs.edit().putInt("weather_selected_city",selectedWeatherCity).apply()};showCityPicker=false},
+            onRemove={i -> if(weatherCities.size>1){val next=weatherCities.filterIndexed{index,_->index!=i};weatherCities=next;saveWeatherCities(prefs,next);selectedWeatherCity=when{selectedWeatherCity>i->selectedWeatherCity-1;selectedWeatherCity==i->(i-1).coerceAtLeast(0);else->selectedWeatherCity}.coerceAtMost(next.lastIndex);prefs.edit().putInt("weather_selected_city",selectedWeatherCity).apply()}},
+            onClose={showCityPicker=false}
+        )
         if (dockActionPackage != null) {
             val selectedApp = apps.firstOrNull { it.packageName == dockActionPackage }
             if (selectedApp != null) DockActionDialog(selectedApp, onDismiss = { dockActionPackage = null },
                 onMove = { movingDockPackage = selectedApp.packageName; dockActionPackage = null },
                 onRemove = { saveDock(dock - selectedApp.packageName); dockActionPackage = null })
         }
-        if (showIconPackPicker) IconPackPickerDialog(installedIconPacks, iconPackPackage, onSelect = { pack -> iconPackPackage = pack; prefs.edit().putString(KEY_ICON_PACK, pack).apply(); showIconPackPicker = false }, onClose = { showIconPackPicker = false })
+        if (showIconPackPicker) IconPackPickerDialog(installedIconPacks, iconPackPackage, whiconsAvailable = whiconsPackAvailable, onSelect = { pack -> iconPackPackage = pack; prefs.edit().putString(KEY_ICON_PACK, pack).apply(); showIconPackPicker = false }, onClose = { showIconPackPicker = false })
         if (showProfiles) ProfilePickerDialog(profiles, activeProfileId,
             onSelect = { p -> activeProfileId=p.id; saveProfiles(context,profiles,p.id); showProfiles=false; activity?.recreate() },
             onAdd = { val id="profile_${System.currentTimeMillis()}"; val name=if(profiles.none { it.name=="Dukra" }) "Dukra" else "Profilis ${profiles.size+1}"; profiles=profiles+LocalProfile(id,name); saveProfiles(context,profiles,activeProfileId) },
@@ -1195,7 +1650,7 @@ private fun SettingsScreen(iconMode: Int, removeIconBackground: Boolean, fontCho
     val palette = LocalAmberPalette.current
     val categories = listOf("Appearance" to "✦", "Home screen" to "⌂", "Dock & icons" to "◈", "Wallpaper & motion" to "▧", "Ambient & weather" to "◷", "System" to "⚙")
     val iconModes = listOf("Full color", "Monochrome", "Mono · color on focus")
-    val fonts = listOf("Sans Serif", "Serif", "Monospace")
+    val fonts = listOf("Sans Serif", "Serif", "Monospace") + googleFontNames.map { "Google · $it" }
     val accents = listOf("Ice blue", "Lavender", "Mint", "Amber", "Rose", "Neutral", "Pink", "Soft yellow", "Peach", "Lilac", "Sage")
     val tints = listOf("Deep blue", "Midnight", "Plum", "Forest", "Graphite", "Berry", "Honey", "Rosewood", "Violet", "Sage")
     val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f)
@@ -1315,13 +1770,13 @@ private fun SettingsChoiceDialog(title: String, options: List<String>, selected:
 }
 
 @Composable
-private fun IconPackPickerDialog(packs: List<InstalledIconPack>, selectedPackage: String, onSelect: (String) -> Unit, onClose: () -> Unit) {
+private fun IconPackPickerDialog(packs: List<InstalledIconPack>, selectedPackage: String, whiconsAvailable: Boolean, onSelect: (String) -> Unit, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose) {
         Column(Modifier.width(560.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xF21A242C))
             .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(28.dp)).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Icon packs", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
-            Text("Installed separately on this device", color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
+            Text("Built-in and locally imported icon packs", color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
             TvSurface(onClick = { onSelect("") }, modifier = Modifier.fillMaxWidth().height(58.dp),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
                 colors = ClickableSurfaceDefaults.colors(containerColor = if (selectedPackage.isBlank()) Color(0x553D7890) else Color(0x22FFFFFF), focusedContainerColor = LocalAmberPalette.current.focus)) {
@@ -1342,7 +1797,30 @@ private fun IconPackPickerDialog(packs: List<InstalledIconPack>, selectedPackage
                     if (selectedPackage == BUILTIN_CLEAR_PACK) Text("ACTIVE", color = LocalAmberPalette.current.accent, fontSize = 11.sp)
                 }
             }
-            if (packs.isEmpty()) Text("No compatible icon packs found. Install an ADW / Blueprint-compatible pack first.", color = Color.White.copy(alpha = .72f), fontSize = 14.sp)
+            TvSurface(
+                onClick = { if (whiconsAvailable) onSelect(BUILTIN_WHICONS_PACK) },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+                enabled = whiconsAvailable,
+                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = if (selectedPackage == BUILTIN_WHICONS_PACK) Color(0x553D7890) else Color(0x22FFFFFF),
+                    focusedContainerColor = LocalAmberPalette.current.focus,
+                    disabledContainerColor = Color(0x11111111)
+                )
+            ) {
+                Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Whicons · 7,498 white icons", color = Color.White.copy(alpha = if (whiconsAvailable) 1f else .45f), fontSize = 17.sp)
+                        Text(
+                            if (whiconsAvailable) "Imported locally · no Whicons app required" else "Copy Whicons-Private-Icons.zip to Amber TV app storage",
+                            color = Color.White.copy(alpha = .6f),
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (selectedPackage == BUILTIN_WHICONS_PACK) Text("ACTIVE", color = LocalAmberPalette.current.accent, fontSize = 11.sp)
+                }
+            }
+            if (packs.isEmpty()) Text("No other compatible icon packs found.", color = Color.White.copy(alpha = .72f), fontSize = 14.sp)
             packs.forEach { pack ->
                 TvSurface(onClick = { onSelect(pack.packageName) }, modifier = Modifier.fillMaxWidth().height(58.dp),
                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
@@ -1450,7 +1928,7 @@ private fun HomeWallpaper(url: String, kenBurns: Boolean, speed: Float, zoom: Fl
 private fun ListAppEntry(
     app: InstalledTvApp, side: Int, contentMode: Int, iconPosition: Int, iconSize: Int, fontSize: Int,
     iconMode: Int, removeIconBackground: Boolean, font: FontFamily, wiggle: Boolean, isMoving: Boolean,
-    onClick: () -> Unit, onLongPress: () -> Unit, onMove: (Int) -> Unit, onFocused: () -> Unit
+    itemIndex: Int, onLeftEdge: () -> Unit, onClick: () -> Unit, onLongPress: () -> Unit, onMove: (Int) -> Unit, onFocused: () -> Unit
 ) {
     val bitmap = rememberAppIcon(app, removeIconBackground, 160)
     var focused by remember { mutableStateOf(false) }
@@ -1466,82 +1944,98 @@ private fun ListAppEntry(
     val showText = contentMode != 0
     val shape = RoundedCornerShape(28.dp)
     val rowHeight = maxOf(fontSize * 1.9f, iconSize + 26f).dp
-    TvSurface(
-        onClick = {
-            // OK is handled in onPreviewKeyEvent so a held OK can open the Move/Remove bubble.
-        },
-        modifier = Modifier.fillMaxWidth().height(rowHeight)
-            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .graphicsLayer {
-                scaleX = focusScale; scaleY = focusScale
-                transformOrigin = TransformOrigin(if (side == 0) 0f else 1f, .5f)
-            }
-            .drawBehind {
-                drawRoundRect(Color.White.copy(alpha = .13f * glow), cornerRadius = androidx.compose.ui.geometry.CornerRadius(28.dp.toPx()))
-            }
-            .then(if (isMoving) Modifier.border(1.5.dp, accent, shape) else Modifier)
-            .onPreviewKeyEvent { event ->
-                val isOkKey = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
-                if (isOkKey && event.type == KeyEventType.KeyUp && suppressNextOkKeyUp) {
-                    suppressNextOkKeyUp = false
-                    true
-                } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
-                    onMove(-1); true
-                } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
-                    onMove(1); true
-                } else if (isMoving && event.type == KeyEventType.KeyDown && isOkKey) {
-                    suppressNextOkKeyUp = true
-                    onClick()
-                    true
-                } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyDown) {
-                    if (longPressJob == null && !longPressTriggered) {
-                        longPressJob = keyScope.launch {
-                            delay(650)
-                            longPressTriggered = true
-                            longPressJob = null
-                        }
-                    }
-                    true
-                } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyUp) {
-                    longPressJob?.cancel()
-                    longPressJob = null
-                    if (longPressTriggered) {
-                        longPressTriggered = false
-                        onLongPress()
-                    } else {
-                        onClick()
-                    }
-                    true
-                } else false
-            },
-        shape = ClickableSurfaceDefaults.shape(shape),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
-    ) {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (side == 0) Arrangement.Start else Arrangement.End
+
+    // The full-width Box is only an alignment rail. The pill itself wraps its content,
+    // and its background is drawn on a fixed-height wrapper so it stays vertically centred.
+    Box(Modifier.fillMaxWidth(), contentAlignment = if (side == 0) Alignment.CenterStart else Alignment.CenterEnd) {
+        Box(
+            Modifier.wrapContentWidth().height(rowHeight)
+                .graphicsLayer {
+                    scaleX = focusScale
+                    scaleY = focusScale
+                    transformOrigin = TransformOrigin(if (side == 0) 0f else 1f, .5f)
+                }
+                .drawBehind {
+                    drawRoundRect(Color.White.copy(alpha = .13f * glow), cornerRadius = androidx.compose.ui.geometry.CornerRadius(28.dp.toPx()))
+                }
+                .then(if (isMoving) Modifier.border(1.5.dp, accent, shape) else Modifier)
         ) {
-            val iconContent = @Composable {
-                if (showIcon) Image(
-                    bitmap, app.label,
-                    Modifier.size(iconSize.dp).clip(RoundedCornerShape(iconSize.dp * .22f)),
-                    contentScale = ContentScale.Fit,
-                    colorFilter = if (iconMode == 1 || (iconMode == 2 && !focused))
-                        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null
-                )
-            }
-            val titleContent = @Composable {
-                if (showText) Text(
-                    app.label, color = Color.White.copy(alpha = textAlpha), fontSize = fontSize.sp,
-                    fontWeight = FontWeight.Medium, letterSpacing = (-0.5).sp, fontFamily = font, maxLines = 1
-                )
-            }
-            if (iconPosition == 0) {
-                iconContent(); if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp)); titleContent()
-            } else {
-                titleContent(); if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp)); iconContent()
+            TvSurface(
+                onClick = {
+                    // OK is handled in onPreviewKeyEvent so a held OK can open the Move/Remove bubble.
+                },
+                modifier = Modifier.wrapContentWidth().fillMaxHeight()
+                    .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+                    .onPreviewKeyEvent { event ->
+                        val isOkKey = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                        if (isOkKey && event.type == KeyEventType.KeyUp && suppressNextOkKeyUp) {
+                            suppressNextOkKeyUp = false
+                            true
+                        } else if (!isMoving && itemIndex == 0 && !wiggle && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                            onLeftEdge(); true
+                        } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                            onMove(-1); true
+                        } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                            onMove(1); true
+                        } else if (isMoving && event.type == KeyEventType.KeyDown && isOkKey) {
+                            suppressNextOkKeyUp = true
+                            onClick()
+                            true
+                        } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyDown) {
+                            if (longPressJob == null && !longPressTriggered) {
+                                longPressJob = keyScope.launch {
+                                    delay(650)
+                                    longPressTriggered = true
+                                    longPressJob = null
+                                }
+                            }
+                            true
+                        } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyUp) {
+                            longPressJob?.cancel()
+                            longPressJob = null
+                            if (longPressTriggered) {
+                                longPressTriggered = false
+                                onLongPress()
+                            } else {
+                                onClick()
+                            }
+                            true
+                        } else false
+                    },
+                shape = ClickableSurfaceDefaults.shape(shape),
+                colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
+            ) {
+                Row(
+                    Modifier.wrapContentWidth().fillMaxHeight().padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (side == 0) Arrangement.Start else Arrangement.End
+                ) {
+                    val iconContent = @Composable {
+                        if (showIcon) Image(
+                            bitmap, app.label,
+                            Modifier.size(iconSize.dp).clip(RoundedCornerShape(iconSize.dp * .22f)),
+                            contentScale = ContentScale.Fit,
+                            colorFilter = if (iconMode == 1 || (iconMode == 2 && !focused))
+                                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null
+                        )
+                    }
+                    val titleContent = @Composable {
+                        if (showText) Text(
+                            app.label, color = Color.White.copy(alpha = textAlpha), fontSize = fontSize.sp,
+                            fontWeight = FontWeight.Medium, letterSpacing = (-0.5).sp, fontFamily = font, maxLines = 1
+                        )
+                    }
+                    if (iconPosition == 0) {
+                        iconContent()
+                        if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp))
+                        titleContent()
+                    } else {
+                        titleContent()
+                        if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp))
+                        iconContent()
+                    }
+                }
             }
         }
     }
@@ -1549,29 +2043,45 @@ private fun ListAppEntry(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun ListAddEntry(side: Int, fontSize: Int, onClick: () -> Unit, onFocused: () -> Unit) {
+private fun ListAddEntry(side: Int, fontSize: Int, iconSize: Int, onClick: () -> Unit, onFocused: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    TvSurface(
-        onClick,
-        Modifier.fillMaxWidth().height((fontSize * 1.5f).dp)
-            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .liquidFocusScale(1.03f),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(24.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color(0x22FFFFFF)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
-    ) {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (side == 0) Arrangement.Start else Arrangement.End
+    val focusScale by animateFloatAsState(if (focused) 1.03f else 1f, animationSpec = spring(dampingRatio = .78f, stiffness = 420f), label = "list-add-focus-scale")
+    val glow by animateFloatAsState(if (focused) 1f else 0f, animationSpec = tween(170), label = "list-add-focus-glow")
+    val rowHeight = maxOf(fontSize * 1.9f, iconSize + 26f).dp
+
+    Box(Modifier.fillMaxWidth(), contentAlignment = if (side == 0) Alignment.CenterStart else Alignment.CenterEnd) {
+        Box(
+            Modifier.wrapContentWidth().height(rowHeight)
+                .graphicsLayer {
+                    scaleX = focusScale
+                    scaleY = focusScale
+                    transformOrigin = TransformOrigin(if (side == 0) 0f else 1f, .5f)
+                }
+                .drawBehind {
+                    drawRoundRect(Color.White.copy(alpha = .13f * glow), cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx()))
+                }
         ) {
-            Text("+", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .7f).sp, fontWeight = FontWeight.Light)
-            Spacer(Modifier.width(14.dp))
-            Text("Add app", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .5f).sp, fontWeight = FontWeight.Medium)
+            TvSurface(
+                onClick,
+                Modifier.wrapContentWidth().fillMaxHeight()
+                    .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() },
+                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(24.dp)),
+                colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
+            ) {
+                Row(
+                    Modifier.wrapContentWidth().fillMaxHeight().padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("+", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .7f).sp, fontWeight = FontWeight.Light)
+                    Spacer(Modifier.width(14.dp))
+                    Text("Add app", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .5f).sp, fontWeight = FontWeight.Medium)
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun HomeTextButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
@@ -1870,7 +2380,7 @@ private fun AddDockDialog(
 
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun AppDockItem(app: InstalledTvApp, itemIndex: Int, iconMode: Int, removeIconBackground: Boolean, font: FontFamily, wiggle: Boolean, showAppNames: Boolean, isMoving: Boolean, onLongPress: () -> Unit, onRemove: () -> Unit, onClick: () -> Unit, onFocused: () -> Unit, onMove: (Int) -> Unit, liquid: () -> Float, listState: LazyListState) {
+private fun AppDockItem(app: InstalledTvApp, itemIndex: Int, iconMode: Int, removeIconBackground: Boolean, font: FontFamily, wiggle: Boolean, showAppNames: Boolean, isMoving: Boolean, onLongPress: () -> Unit, onRemove: () -> Unit, onClick: () -> Unit, onFocused: () -> Unit, onLeftEdge: () -> Unit, onMove: (Int) -> Unit, liquid: () -> Float, listState: LazyListState) {
     val context = LocalContext.current
     val bitmap = rememberAppIcon(app, removeIconBackground, 160)
     var focused by remember { mutableStateOf(false) }
@@ -1914,6 +2424,8 @@ private fun AppDockItem(app: InstalledTvApp, itemIndex: Int, iconMode: Int, remo
                     // Move mode ends on KeyDown; consume its matching KeyUp so it cannot launch the app.
                     suppressNextOkKeyUp = false
                     true
+                } else if (!isMoving && itemIndex == 0 && !wiggle && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                    onLeftEdge(); true
                 } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
                     onMove(-1); true
                 } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
