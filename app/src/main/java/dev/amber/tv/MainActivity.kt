@@ -77,6 +77,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusable
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.Key
@@ -588,7 +589,7 @@ private suspend fun geocodeWeatherCities(query:String):List<WeatherCity> = withC
 
 private suspend fun fetchWeatherStation(city:WeatherCity):WeatherStationData?=withContext(Dispatchers.IO){ runCatching {
  val tz=java.net.URLEncoder.encode(city.timezone,"UTF-8")
- val url="https://api.open-meteo.com/v1/forecast?latitude="+city.latitude+"&longitude="+city.longitude+"&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m&hourly=temperature_2m,precipitation_probability,weather_code,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max&forecast_days=7&timezone="+tz
+ val url="https://api.open-meteo.com/v1/forecast?latitude="+city.latitude+"&longitude="+city.longitude+"&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m&hourly=temperature_2m,precipitation_probability,weather_code,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max&forecast_days=16&timezone="+tz
  val conn=URL(url).openConnection().apply{connectTimeout=8000;readTimeout=10000;setRequestProperty("User-Agent","AmberTV/1.0")}
  val j=JSONObject(conn.getInputStream().bufferedReader().use{it.readText()});val c=j.getJSONObject("current");val h=j.getJSONObject("hourly");val d=j.getJSONObject("daily");val times=h.getJSONArray("time");val currentTime=c.optString("time");var start=0
  for(i in 0 until times.length())if(times.getString(i)>=currentTime){start=i;break}
@@ -626,9 +627,8 @@ private fun WeatherStat(label:String,value:String,glyph:String) {
 private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:Int,onTab:(Int)->Unit,onCities:()->Unit,
     backgroundMode:Int,onBackgroundMode:(Int)->Unit,onBack:()->Unit) {
     var now by remember { mutableStateOf(LocalDateTime.now()) }
-    val weatherPulse=rememberInfiniteTransition(label="weather-pulse").animateFloat(initialValue=0.98f,targetValue=1.035f,animationSpec=infiniteRepeatable(animation=tween(2600,easing=LinearEasing),repeatMode=RepeatMode.Reverse),label="weather-icon-pulse")
     LaunchedEffect(Unit) { while(true) { now=LocalDateTime.now();delay(60_000L) } }
-    Column(Modifier.fillMaxSize().padding(start=68.dp,end=68.dp,top=28.dp,bottom=26.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start=68.dp,end=68.dp,top=28.dp,bottom=26.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             Column {
                 Text("AMBER WEATHER",color=Color.White.copy(alpha=.62f),fontSize=12.sp,letterSpacing=3.sp,fontWeight=FontWeight.SemiBold)
@@ -666,9 +666,9 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
                 }
             }
         } else when(tab) {
-            0 -> Row(Modifier.fillMaxWidth().weight(1f),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
+            0 -> Row(Modifier.fillMaxWidth().height(390.dp),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
                 Column(Modifier.weight(1f).fillMaxHeight(),verticalArrangement=Arrangement.Center) {
-                    Text(weatherGlyph(data.current.code),fontSize=72.sp,color=Color.White,modifier=Modifier.graphicsLayer { scaleX=weatherPulse.value;scaleY=weatherPulse.value })
+                    Text(weatherGlyph(data.current.code),fontSize=72.sp,color=Color.White)
                     Text("${data.current.temperature}°",fontSize=90.sp,lineHeight=96.sp,color=Color.White,fontWeight=FontWeight.Light)
                     Text(weatherDescription(data.current.code),fontSize=23.sp,color=Color.White,fontWeight=FontWeight.Medium)
                     Text("Feels like ${data.apparent}°",fontSize=15.sp,color=Color.White.copy(alpha=.66f))
@@ -701,10 +701,10 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
                     WeatherStat("WIND DIRECTION","${data.windDirection}°","🧭")
                 }
             }
-            1 -> Column(Modifier.fillMaxWidth().weight(1f),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+            1 -> Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(7.dp)) {
                 Text("7-DAY FORECAST",color=Color.White.copy(alpha=.62f),fontSize=11.sp,letterSpacing=2.sp)
                 data.days.forEachIndexed { index,day ->
-                    Row(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(15.dp)).background(Color.White.copy(alpha=if(index==0) .13f else .055f)).padding(horizontal=16.dp),
+                    Row(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(15.dp)).background(Color.White.copy(alpha=if(index==0) .13f else .055f)).padding(horizontal=16.dp).focusable(),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                         Text(if(index==0) "Today" else runCatching { java.time.LocalDate.parse(day.date).dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() } }.getOrDefault(day.date),
                             color=Color.White,fontSize=15.sp,modifier=Modifier.width(118.dp))
@@ -728,7 +728,7 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
 private fun WeatherMonthView(days:List<WeatherDay>) {
     val today=remember { java.time.LocalDate.now() }
     val start=today.withDayOfMonth(1);val total=today.lengthOfMonth();val offset=start.dayOfWeek.value%7
-    Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+    Column(Modifier.fillMaxWidth().height(470.dp),verticalArrangement=Arrangement.spacedBy(9.dp)) {
         Text(today.format(DateTimeFormatter.ofPattern("MMMM yyyy")),color=Color.White,fontSize=24.sp,fontWeight=FontWeight.Medium)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
             listOf("SUN","MON","TUE","WED","THU","FRI","SAT").forEach { Text(it,color=Color.White.copy(alpha=.52f),fontSize=10.sp,modifier=Modifier.weight(1f)) }
@@ -739,7 +739,7 @@ private fun WeatherMonthView(days:List<WeatherDay>) {
                 repeat(7) { col ->
                     val n=week*7+col-offset+1
                     val forecast=days.firstOrNull { d -> runCatching { val date=java.time.LocalDate.parse(d.date);date.dayOfMonth==n && date.month==today.month }.getOrDefault(false) }
-                    Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(11.dp)).background(if(n==today.dayOfMonth) Color.White.copy(alpha=.16f) else Color.White.copy(alpha=.055f)).padding(7.dp),
+                    Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(11.dp)).background(if(n==today.dayOfMonth) Color.White.copy(alpha=.16f) else Color.White.copy(alpha=.055f)).padding(7.dp).focusable(),
                         verticalArrangement=Arrangement.SpaceBetween) {
                         if(n in 1..total) {
                             Text(n.toString(),color=Color.White,fontSize=12.sp)
@@ -750,7 +750,8 @@ private fun WeatherMonthView(days:List<WeatherDay>) {
                 }
             } }
         }
-        Text("Daily forecast is available for the next 7 days only.",color=Color.White.copy(alpha=.48f),fontSize=10.sp)
+        val lastForecastDate=days.lastOrNull()?.date?.let { runCatching { java.time.LocalDate.parse(it).format(DateTimeFormatter.ofPattern("d MMM")) }.getOrNull() }
+        Text(lastForecastDate?.let { "Forecast data available through $it. Later dates are outside the reliable forecast window." } ?: "Forecast data is temporarily unavailable.",color=Color.White.copy(alpha=.48f),fontSize=10.sp)
     }
 }
 
