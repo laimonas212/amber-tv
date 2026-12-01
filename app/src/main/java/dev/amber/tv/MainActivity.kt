@@ -98,6 +98,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.googlefonts.Font as DownloadableGoogleFont
+import androidx.compose.ui.text.googlefonts.GoogleFont
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -155,6 +157,32 @@ private const val KEY_ICON_PACK = "icon_pack_package"
 // Built-in virtual icon pack: every app icon rendered without its background.
 private const val BUILTIN_CLEAR_PACK = "amber.builtin.clear"
 private const val KEY_FONT = "font_choice"
+
+private val googleFontNames = listOf(
+    "Roboto", "Open Sans", "Montserrat", "Poppins", "Inter",
+    "Lato", "Nunito", "Playfair Display", "Oswald", "Manrope", "DM Sans", "Outfit"
+)
+
+private val googleFontProvider = GoogleFont.Provider(
+    providerAuthority = "com.google.android.gms.fonts",
+    providerPackage = "com.google.android.gms",
+    certificates = R.array.com_google_android_gms_fonts_certs
+)
+
+private fun fontFamilyForChoice(choice: Int): FontFamily = when (choice) {
+    0 -> FontFamily.SansSerif
+    1 -> FontFamily.Serif
+    2 -> FontFamily.Monospace
+    else -> {
+        val googleFont = GoogleFont(googleFontNames.getOrElse(choice - 3) { googleFontNames.first() })
+        FontFamily(
+            DownloadableGoogleFont(googleFont = googleFont, fontProvider = googleFontProvider, weight = FontWeight.Normal),
+            DownloadableGoogleFont(googleFont = googleFont, fontProvider = googleFontProvider, weight = FontWeight.Medium),
+            DownloadableGoogleFont(googleFont = googleFont, fontProvider = googleFontProvider, weight = FontWeight.SemiBold),
+            DownloadableGoogleFont(googleFont = googleFont, fontProvider = googleFontProvider, weight = FontWeight.Bold)
+        )
+    }
+}
 private const val KEY_WALLPAPER = "wallpaper_choice"
 private const val KEY_WALLPAPER_ID = "wallpaper_choice_id"
 private const val KEY_WEATHER = "show_weather"
@@ -965,7 +993,7 @@ private fun AmberHome() {
             delay(if (remote.isEmpty()) 2 * 60 * 1000L else 15 * 60 * 1000L)
         }
     }
-    val font = when (fontChoice) { 1 -> FontFamily.Serif; 2 -> FontFamily.Monospace; else -> FontFamily.SansSerif }
+    val font = remember(fontChoice) { fontFamilyForChoice(fontChoice) }
 
     CompositionLocalProvider(LocalAmberPalette provides AmberPalette(glassSurface, glassFocus, accentColors[accentChoice], if (themeMode == 1) Color.White.copy(alpha = .9f) else Color.White.copy(alpha = .38f), if (themeMode == 1) Color(0xFF17232C) else Color.White, if (themeMode == 1) Color(0xFF52616A) else Color.White.copy(alpha = .58f))) {
     Box(Modifier.fillMaxSize().background(surfaceColors[surfaceChoice])) {
@@ -1143,7 +1171,7 @@ onMove = { delta -> moveDockItem(index, delta) }
                                     }
                                 }
                                 item(key = "home_add_app") {
-                                    ListAddEntry(homeSide, homeFontSize, onClick = { showAddDockDialog = true },
+                                    ListAddEntry(homeSide, homeFontSize, homeIconSize, onClick = { showAddDockDialog = true },
                                         onFocused = { homeScroller.follow("home_add_app", homeApps.size, 0.34f) })
                                 }
                             }
@@ -1459,7 +1487,7 @@ private fun SettingsScreen(iconMode: Int, removeIconBackground: Boolean, fontCho
     val palette = LocalAmberPalette.current
     val categories = listOf("Appearance" to "✦", "Home screen" to "⌂", "Dock & icons" to "◈", "Wallpaper & motion" to "▧", "Ambient & weather" to "◷", "System" to "⚙")
     val iconModes = listOf("Full color", "Monochrome", "Mono · color on focus")
-    val fonts = listOf("Sans Serif", "Serif", "Monospace")
+    val fonts = listOf("Sans Serif", "Serif", "Monospace") + googleFontNames.map { "Google · $it" }
     val accents = listOf("Ice blue", "Lavender", "Mint", "Amber", "Rose", "Neutral", "Pink", "Soft yellow", "Peach", "Lilac", "Sage")
     val tints = listOf("Deep blue", "Midnight", "Plum", "Forest", "Graphite", "Berry", "Honey", "Rosewood", "Violet", "Sage")
     val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f)
@@ -1730,116 +1758,144 @@ private fun ListAppEntry(
     val showText = contentMode != 0
     val shape = RoundedCornerShape(28.dp)
     val rowHeight = maxOf(fontSize * 1.9f, iconSize + 26f).dp
-    Box(Modifier.fillMaxWidth(),contentAlignment=if(side==0) Alignment.CenterStart else Alignment.CenterEnd) {
-    TvSurface(
-        onClick = {
-            // OK is handled in onPreviewKeyEvent so a held OK can open the Move/Remove bubble.
-        },
-        modifier = Modifier.wrapContentWidth().height(rowHeight)
-            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .graphicsLayer {
-                scaleX = focusScale; scaleY = focusScale
-                transformOrigin = TransformOrigin(if (side == 0) 0f else 1f, .5f)
-            }
-            .drawBehind {
-                drawRoundRect(Color.White.copy(alpha = .13f * glow), cornerRadius = androidx.compose.ui.geometry.CornerRadius(28.dp.toPx()))
-            }
-            .then(if (isMoving) Modifier.border(1.5.dp, accent, shape) else Modifier)
-            .onPreviewKeyEvent { event ->
-                val isOkKey = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
-                if (isOkKey && event.type == KeyEventType.KeyUp && suppressNextOkKeyUp) {
-                    suppressNextOkKeyUp = false
-                    true
-                } else if (!isMoving && itemIndex == 0 && !wiggle && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
-                    onLeftEdge(); true
-                } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
-                    onMove(-1); true
-                } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
-                    onMove(1); true
-                } else if (isMoving && event.type == KeyEventType.KeyDown && isOkKey) {
-                    suppressNextOkKeyUp = true
-                    onClick()
-                    true
-                } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyDown) {
-                    if (longPressJob == null && !longPressTriggered) {
-                        longPressJob = keyScope.launch {
-                            delay(650)
-                            longPressTriggered = true
-                            longPressJob = null
-                        }
-                    }
-                    true
-                } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyUp) {
-                    longPressJob?.cancel()
-                    longPressJob = null
-                    if (longPressTriggered) {
-                        longPressTriggered = false
-                        onLongPress()
-                    } else {
-                        onClick()
-                    }
-                    true
-                } else false
-            },
-        shape = ClickableSurfaceDefaults.shape(shape),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
-    ) {
-        Row(
-            Modifier.wrapContentWidth().padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (side == 0) Arrangement.Start else Arrangement.End
+
+    // The full-width Box is only an alignment rail. The pill itself wraps its content,
+    // and its background is drawn on a fixed-height wrapper so it stays vertically centred.
+    Box(Modifier.fillMaxWidth(), contentAlignment = if (side == 0) Alignment.CenterStart else Alignment.CenterEnd) {
+        Box(
+            Modifier.wrapContentWidth().height(rowHeight)
+                .graphicsLayer {
+                    scaleX = focusScale
+                    scaleY = focusScale
+                    transformOrigin = TransformOrigin(if (side == 0) 0f else 1f, .5f)
+                }
+                .drawBehind {
+                    drawRoundRect(Color.White.copy(alpha = .13f * glow), cornerRadius = androidx.compose.ui.geometry.CornerRadius(28.dp.toPx()))
+                }
+                .then(if (isMoving) Modifier.border(1.5.dp, accent, shape) else Modifier)
         ) {
-            val iconContent = @Composable {
-                if (showIcon) Image(
-                    bitmap, app.label,
-                    Modifier.size(iconSize.dp).clip(RoundedCornerShape(iconSize.dp * .22f)),
-                    contentScale = ContentScale.Fit,
-                    colorFilter = if (iconMode == 1 || (iconMode == 2 && !focused))
-                        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null
-                )
-            }
-            val titleContent = @Composable {
-                if (showText) Text(
-                    app.label, color = Color.White.copy(alpha = textAlpha), fontSize = fontSize.sp,
-                    fontWeight = FontWeight.Medium, letterSpacing = (-0.5).sp, fontFamily = font, maxLines = 1
-                )
-            }
-            if (iconPosition == 0) {
-                iconContent(); if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp)); titleContent()
-            } else {
-                titleContent(); if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp)); iconContent()
+            TvSurface(
+                onClick = {
+                    // OK is handled in onPreviewKeyEvent so a held OK can open the Move/Remove bubble.
+                },
+                modifier = Modifier.wrapContentWidth().fillMaxHeight()
+                    .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+                    .onPreviewKeyEvent { event ->
+                        val isOkKey = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                        if (isOkKey && event.type == KeyEventType.KeyUp && suppressNextOkKeyUp) {
+                            suppressNextOkKeyUp = false
+                            true
+                        } else if (!isMoving && itemIndex == 0 && !wiggle && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                            onLeftEdge(); true
+                        } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                            onMove(-1); true
+                        } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                            onMove(1); true
+                        } else if (isMoving && event.type == KeyEventType.KeyDown && isOkKey) {
+                            suppressNextOkKeyUp = true
+                            onClick()
+                            true
+                        } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyDown) {
+                            if (longPressJob == null && !longPressTriggered) {
+                                longPressJob = keyScope.launch {
+                                    delay(650)
+                                    longPressTriggered = true
+                                    longPressJob = null
+                                }
+                            }
+                            true
+                        } else if (!isMoving && !wiggle && isOkKey && event.type == KeyEventType.KeyUp) {
+                            longPressJob?.cancel()
+                            longPressJob = null
+                            if (longPressTriggered) {
+                                longPressTriggered = false
+                                onLongPress()
+                            } else {
+                                onClick()
+                            }
+                            true
+                        } else false
+                    },
+                shape = ClickableSurfaceDefaults.shape(shape),
+                colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
+            ) {
+                Row(
+                    Modifier.wrapContentWidth().fillMaxHeight().padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (side == 0) Arrangement.Start else Arrangement.End
+                ) {
+                    val iconContent = @Composable {
+                        if (showIcon) Image(
+                            bitmap, app.label,
+                            Modifier.size(iconSize.dp).clip(RoundedCornerShape(iconSize.dp * .22f)),
+                            contentScale = ContentScale.Fit,
+                            colorFilter = if (iconMode == 1 || (iconMode == 2 && !focused))
+                                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null
+                        )
+                    }
+                    val titleContent = @Composable {
+                        if (showText) Text(
+                            app.label, color = Color.White.copy(alpha = textAlpha), fontSize = fontSize.sp,
+                            fontWeight = FontWeight.Medium, letterSpacing = (-0.5).sp, fontFamily = font, maxLines = 1
+                        )
+                    }
+                    if (iconPosition == 0) {
+                        iconContent()
+                        if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp))
+                        titleContent()
+                    } else {
+                        titleContent()
+                        if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp))
+                        iconContent()
+                    }
+                }
             }
         }
-    }
     }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun ListAddEntry(side: Int, fontSize: Int, onClick: () -> Unit, onFocused: () -> Unit) {
+private fun ListAddEntry(side: Int, fontSize: Int, iconSize: Int, onClick: () -> Unit, onFocused: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    TvSurface(
-        onClick,
-        Modifier.fillMaxWidth().height((fontSize * 1.5f).dp)
-            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
-            .liquidFocusScale(1.03f),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(24.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color(0x22FFFFFF)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
-    ) {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (side == 0) Arrangement.Start else Arrangement.End
+    val focusScale by animateFloatAsState(if (focused) 1.03f else 1f, animationSpec = spring(dampingRatio = .78f, stiffness = 420f), label = "list-add-focus-scale")
+    val glow by animateFloatAsState(if (focused) 1f else 0f, animationSpec = tween(170), label = "list-add-focus-glow")
+    val rowHeight = maxOf(fontSize * 1.9f, iconSize + 26f).dp
+
+    Box(Modifier.fillMaxWidth(), contentAlignment = if (side == 0) Alignment.CenterStart else Alignment.CenterEnd) {
+        Box(
+            Modifier.wrapContentWidth().height(rowHeight)
+                .graphicsLayer {
+                    scaleX = focusScale
+                    scaleY = focusScale
+                    transformOrigin = TransformOrigin(if (side == 0) 0f else 1f, .5f)
+                }
+                .drawBehind {
+                    drawRoundRect(Color.White.copy(alpha = .13f * glow), cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx()))
+                }
         ) {
-            Text("+", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .7f).sp, fontWeight = FontWeight.Light)
-            Spacer(Modifier.width(14.dp))
-            Text("Add app", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .5f).sp, fontWeight = FontWeight.Medium)
+            TvSurface(
+                onClick,
+                Modifier.wrapContentWidth().fillMaxHeight()
+                    .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() },
+                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(24.dp)),
+                colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
+            ) {
+                Row(
+                    Modifier.wrapContentWidth().fillMaxHeight().padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("+", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .7f).sp, fontWeight = FontWeight.Light)
+                    Spacer(Modifier.width(14.dp))
+                    Text("Add app", color = Color.White.copy(alpha = if (focused) .95f else .5f), fontSize = (fontSize * .5f).sp, fontWeight = FontWeight.Medium)
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun HomeTextButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
