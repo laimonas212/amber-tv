@@ -12,6 +12,7 @@ import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Xml
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -119,6 +120,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URL
+import java.io.StringReader
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -317,7 +319,13 @@ private data class InstalledTvApp(val packageName: String, val activityName: Str
 private data class InstalledIconPack(val packageName: String, val label: String)
 
 private fun loadInstalledIconPacks(pm: PackageManager): List<InstalledIconPack> {
-    val actions = listOf("org.adw.launcher.THEMES", "com.novalauncher.THEME", "com.teslacoilsw.launcher.THEME")
+    val actions = listOf(
+        "org.adw.ActivityStarter.THEMES",
+        "org.adw.launcher.THEMES",
+        "com.anddoes.launcher.THEME",
+        "com.novalauncher.THEME",
+        "com.teslacoilsw.launcher.THEME"
+    )
     return actions.flatMap { action ->
         @Suppress("DEPRECATION")
         pm.queryIntentActivities(Intent(action), PackageManager.GET_META_DATA)
@@ -325,7 +333,12 @@ private fun loadInstalledIconPacks(pm: PackageManager): List<InstalledIconPack> 
         val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
         runCatching {
             val res = pm.getResourcesForApplication(pkg)
-            res.assets.open("appfilter.xml").close()
+            val xmlId = res.getIdentifier("appfilter", "xml", pkg)
+            if (xmlId != 0) {
+                res.openRawResource(xmlId).use { }
+            } else {
+                res.assets.open("appfilter.xml").use { }
+            }
             InstalledIconPack(pkg, info.loadLabel(pm)?.toString() ?: pkg)
         }.getOrNull()
     }.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
@@ -336,18 +349,46 @@ private fun currentIconPack(context: Context): String {
     return context.getSharedPreferences("amber_tv_$active", 0).getString(KEY_ICON_PACK, "") ?: ""
 }
 
+private fun readIconPackEntries(pm: PackageManager, packageName: String): List<Pair<String, String>> {
+    val res = pm.getResourcesForApplication(packageName)
+    val xml = runCatching {
+        val xmlId = res.getIdentifier("appfilter", "xml", packageName)
+        if (xmlId != 0) {
+            res.openRawResource(xmlId).bufferedReader().use { it.readText() }
+        } else {
+            res.assets.open("appfilter.xml").bufferedReader().use { it.readText() }
+        }
+    }.getOrElse { return emptyList() }
+
+    val parser = Xml.newPullParser()
+    parser.setInput(StringReader(xml))
+    val entries = ArrayList<Pair<String, String>>()
+    var event = parser.eventType
+    while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+        if (event == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name.equals("item", ignoreCase = true)) {
+            val component = parser.getAttributeValue(null, "component")
+            val drawable = parser.getAttributeValue(null, "drawable")
+            if (!component.isNullOrBlank() && !drawable.isNullOrBlank()) {
+                val normalized = component.substringAfter("ComponentInfo{", component).substringBefore("}").trim()
+                entries.add(normalized to drawable)
+            }
+        }
+        event = parser.next()
+    }
+    return entries
+}
+
 private fun themedAppIcon(context: Context, app: InstalledTvApp): Drawable? {
     val pack = currentIconPack(context).takeIf { it.isNotBlank() && it != BUILTIN_CLEAR_PACK } ?: return null
     return runCatching {
-        val res = context.packageManager.getResourcesForApplication(pack)
-        val entries = iconPackEntries.getOrPut(pack) {
-            val xml = res.assets.open("appfilter.xml").bufferedReader().use { it.readText() }
-            Regex("""<item\s+component="ComponentInfo\{([^}]+)}"\s+drawable="([^"]+)"\s*/>""", RegexOption.DOT_MATCHES_ALL)
-                .findAll(xml).map { it.groupValues[1] to it.groupValues[2] }.toList()
-        }
+        val pm = context.packageManager
+        val res = pm.getResourcesForApplication(pack)
+        val entries = iconPackEntries.getOrPut(pack) { readIconPackEntries(pm, pack) }
         val exact = app.packageName + "/" + app.activityName
+        val simpleActivity = app.activityName.substringAfterLast(".")
         val name = entries.firstOrNull { it.first == exact || it.first == "/" + app.activityName }?.second
             ?: entries.firstOrNull { it.first.startsWith(app.packageName + "/") }?.second
+            ?: entries.firstOrNull { it.first.endsWith("/$simpleActivity") }?.second
             ?: return@runCatching null
         val id = res.getIdentifier(name, "drawable", pack).takeIf { it != 0 } ?: res.getIdentifier(name, "mipmap", pack)
         if (id == 0) null else res.getDrawable(id, null)
