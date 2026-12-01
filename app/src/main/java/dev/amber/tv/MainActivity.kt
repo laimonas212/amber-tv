@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusable
+import androidx.compose.ui.focus.focusable
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.Key
@@ -616,7 +617,12 @@ private fun WeatherAction(label:String,onClick:()->Unit,onRight:(()->Unit)?=null
 
 @Composable
 private fun WeatherStat(label:String,value:String,glyph:String) {
-    Column(Modifier.clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha=.075f)).padding(horizontal=15.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+    var focused by remember { mutableStateOf(false) }
+    Column(Modifier.clip(RoundedCornerShape(18.dp))
+        .background(if(focused) Color.White.copy(alpha=.16f) else Color.White.copy(alpha=.075f))
+        .border(if(focused) 1.dp else 0.dp,Color.White.copy(alpha=if(focused) .42f else 0f),RoundedCornerShape(18.dp))
+        .onFocusChanged { focused=it.isFocused }.focusable()
+        .padding(horizontal=15.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
         Text(glyph+"  "+label,color=Color.White.copy(alpha=.62f),fontSize=11.sp)
         Text(value,color=Color.White,fontSize=19.sp,fontWeight=FontWeight.Medium)
     }
@@ -683,7 +689,11 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
                     Text("NEXT 24 HOURS",color=Color.White.copy(alpha=.66f),fontSize=11.sp,letterSpacing=2.sp)
                     LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(vertical=8.dp)) {
                         items(data.hours.take(14)) { hour ->
-                            Column(Modifier.width(78.dp).clip(RoundedCornerShape(17.dp)).background(Color.White.copy(alpha=.075f)).padding(vertical=14.dp,horizontal=6.dp),
+                            var focused by remember(hour.time) { mutableStateOf(false) }
+                            Column(Modifier.width(78.dp).onFocusChanged { focused=it.isFocused }.focusable()
+                                .clip(RoundedCornerShape(17.dp)).background(if(focused) Color.White.copy(alpha=.17f) else Color.White.copy(alpha=.075f))
+                                .border(if(focused) 1.dp else 0.dp,Color.White.copy(alpha=if(focused) .42f else 0f),RoundedCornerShape(17.dp))
+                                .padding(vertical=14.dp,horizontal=6.dp),
                                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
                                 Text(hour.time.substringAfter("T").take(5),color=Color.White.copy(alpha=.65f),fontSize=11.sp)
                                 Text(weatherGlyph(hour.code),fontSize=23.sp,color=Color.White)
@@ -704,7 +714,10 @@ private fun WeatherStationScreen(city:WeatherCity,data:WeatherStationData?,tab:I
             1 -> Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(7.dp)) {
                 Text("7-DAY FORECAST",color=Color.White.copy(alpha=.62f),fontSize=11.sp,letterSpacing=2.sp)
                 data.days.forEachIndexed { index,day ->
-                    Row(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(15.dp)).background(Color.White.copy(alpha=if(index==0) .13f else .055f)).padding(horizontal=16.dp).focusable(),
+                    var focused by remember(day.date) { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().height(52.dp).onFocusChanged { focused=it.isFocused }.focusable()
+                        .clip(RoundedCornerShape(15.dp)).background(if(focused) Color.White.copy(alpha=.18f) else Color.White.copy(alpha=if(index==0) .13f else .055f))
+                        .border(if(focused) 1.dp else 0.dp,Color.White.copy(alpha=if(focused) .42f else 0f),RoundedCornerShape(15.dp)).padding(horizontal=16.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                         Text(if(index==0) "Today" else runCatching { java.time.LocalDate.parse(day.date).dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() } }.getOrDefault(day.date),
                             color=Color.White,fontSize=15.sp,modifier=Modifier.width(118.dp))
@@ -739,7 +752,10 @@ private fun WeatherMonthView(days:List<WeatherDay>) {
                 repeat(7) { col ->
                     val n=week*7+col-offset+1
                     val forecast=days.firstOrNull { d -> runCatching { val date=java.time.LocalDate.parse(d.date);date.dayOfMonth==n && date.month==today.month }.getOrDefault(false) }
-                    Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(11.dp)).background(if(n==today.dayOfMonth) Color.White.copy(alpha=.16f) else Color.White.copy(alpha=.055f)).padding(7.dp).focusable(),
+                    var focused by remember(n) { mutableStateOf(false) }
+                    Column(Modifier.weight(1f).fillMaxHeight().onFocusChanged { focused=it.isFocused }.focusable()
+                        .clip(RoundedCornerShape(11.dp)).background(if(focused) Color.White.copy(alpha=.18f) else if(n==today.dayOfMonth) Color.White.copy(alpha=.16f) else Color.White.copy(alpha=.055f))
+                        .border(if(focused) 1.dp else 0.dp,Color.White.copy(alpha=if(focused) .42f else 0f),RoundedCornerShape(11.dp)).padding(7.dp),
                         verticalArrangement=Arrangement.SpaceBetween) {
                         if(n in 1..total) {
                             Text(n.toString(),color=Color.White,fontSize=12.sp)
