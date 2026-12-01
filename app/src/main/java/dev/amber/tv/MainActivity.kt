@@ -737,7 +737,12 @@ private fun loadInstalledTvApps(pm: PackageManager): List<InstalledTvApp> {
     }
     val apps = resolved.mapNotNull { info ->
         val a = info.activityInfo ?: return@mapNotNull null
-        InstalledTvApp(a.packageName, a.name, info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: a.packageName, info.loadIcon(pm))
+        // Some TV/system packages expose broken labels or icons; one bad result must not
+        // prevent the launcher from displaying every other installed app.
+        val label = runCatching { info.loadLabel(pm)?.toString() }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: a.packageName
+        val icon = runCatching { info.loadIcon(pm) }.getOrElse { pm.defaultActivityIcon }
+        InstalledTvApp(a.packageName, a.name, label, icon)
     }.filter { it.packageName != "dev.amber.tv" }.distinctBy { it.packageName }
     val preferred = listOf("com.stremio.one","com.netflix.ninja","com.disney.disneyplus","com.google.android.youtube.tv","com.apple.atve.androidtv.appletv","com.amazon.amazonvideo.livingroom","lt.lrt.epika","lt.go3.android.tv","com.wbd.stream","com.plexapp.android","lt.telia.tv","com.spotify.tv.android")
     return apps.sortedWith(compareBy<InstalledTvApp> { val i = preferred.indexOf(it.packageName); if (i < 0) Int.MAX_VALUE else i }.thenBy { it.label.lowercase() })
