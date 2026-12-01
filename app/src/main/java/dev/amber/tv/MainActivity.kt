@@ -1134,6 +1134,7 @@ onMove = { delta -> moveDockItem(index, delta) }
                                     }) {
                                         ListAppEntry(app, homeSide, homeContentMode, homeIconPosition, homeIconSize, homeFontSize, iconMode, removeIconBackground, font,
                                             wiggle = dockWiggle, isMoving = movingDockPackage == app.packageName,
+                                            itemIndex = lazyIndex, onLeftEdge = { screen = Screen.WEATHER },
                                             onClick = { if (movingDockPackage == app.packageName) movingDockPackage = null else launch(app) },
                                             onLongPress = { dockActionPackage = app.packageName },
                                             onMove = { delta -> moveDockItem(index, delta) },
@@ -1712,7 +1713,7 @@ private fun HomeWallpaper(url: String, kenBurns: Boolean, speed: Float, zoom: Fl
 private fun ListAppEntry(
     app: InstalledTvApp, side: Int, contentMode: Int, iconPosition: Int, iconSize: Int, fontSize: Int,
     iconMode: Int, removeIconBackground: Boolean, font: FontFamily, wiggle: Boolean, isMoving: Boolean,
-    onClick: () -> Unit, onLongPress: () -> Unit, onMove: (Int) -> Unit, onFocused: () -> Unit
+    itemIndex: Int, onLeftEdge: () -> Unit, onClick: () -> Unit, onLongPress: () -> Unit, onMove: (Int) -> Unit, onFocused: () -> Unit
 ) {
     val bitmap = rememberAppIcon(app, removeIconBackground, 160)
     var focused by remember { mutableStateOf(false) }
@@ -1728,11 +1729,12 @@ private fun ListAppEntry(
     val showText = contentMode != 0
     val shape = RoundedCornerShape(28.dp)
     val rowHeight = maxOf(fontSize * 1.9f, iconSize + 26f).dp
+    Box(Modifier.fillMaxWidth(),contentAlignment=if(side==0) Alignment.CenterStart else Alignment.CenterEnd) {
     TvSurface(
         onClick = {
             // OK is handled in onPreviewKeyEvent so a held OK can open the Move/Remove bubble.
         },
-        modifier = Modifier.fillMaxWidth().height(rowHeight)
+        modifier = Modifier.wrapContentWidth().height(rowHeight)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .graphicsLayer {
                 scaleX = focusScale; scaleY = focusScale
@@ -1747,6 +1749,8 @@ private fun ListAppEntry(
                 if (isOkKey && event.type == KeyEventType.KeyUp && suppressNextOkKeyUp) {
                     suppressNextOkKeyUp = false
                     true
+                } else if (!isMoving && itemIndex == 0 && !wiggle && event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                    onLeftEdge(); true
                 } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
                     onMove(-1); true
                 } else if (isMoving && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
@@ -1781,7 +1785,7 @@ private fun ListAppEntry(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
     ) {
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 20.dp),
+            Modifier.wrapContentWidth().padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (side == 0) Arrangement.Start else Arrangement.End
         ) {
@@ -1806,6 +1810,7 @@ private fun ListAppEntry(
                 titleContent(); if (showIcon && showText) Spacer(Modifier.width((iconSize * .45f).dp)); iconContent()
             }
         }
+    }
     }
 }
 
