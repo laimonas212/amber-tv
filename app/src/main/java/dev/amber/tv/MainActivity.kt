@@ -72,7 +72,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -105,7 +104,6 @@ import androidx.tv.material3.MaterialTheme as TvMaterialTheme
 import androidx.tv.material3.Surface as TvSurface
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawBehind
 import kotlinx.coroutines.flow.collectLatest
 import coil.request.ImageRequest
@@ -148,17 +146,14 @@ private const val KEY_DOCK = "dock_packages"
 private const val KEY_MONO = "monochrome_icons"
 private const val KEY_ICON_MODE = "icon_display_mode"
 private const val KEY_ICON_NO_BG = "icon_no_adaptive_background"
-private const val KEY_ICON_PACK = "icon_pack_package"
 // Built-in virtual icon pack: every app icon rendered without its background.
 private const val BUILTIN_CLEAR_PACK = "amber.builtin.clear"
 private const val KEY_FONT = "font_choice"
 private const val KEY_WALLPAPER = "wallpaper_choice"
 private const val KEY_WALLPAPER_ID = "wallpaper_choice_id"
-private const val KEY_WEATHER = "show_weather"
 private const val KEY_SHOW_APP_NAMES = "show_app_names"
 private const val KEY_THEME_MODE = "theme_mode"
 private const val KEY_ACCENT = "theme_accent"
-private const val KEY_SURFACE = "theme_surface"
 private const val KEY_WALLPAPER_CACHE = "remote_wallpaper_catalog"
 private data class WallpaperItem(val id: String, val title: String, val category: String, val url: String, val thumbnail: String = url.replace("w=2400", "w=1200"), val credit: String = "Unsplash")
 
@@ -227,46 +222,35 @@ private suspend fun fetchRemoteWallpapers(): List<WallpaperItem> = withContext(D
 }
 
 
+private const val INTER_FONT_URL = "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf"
+
+private suspend fun downloadInterFont(context: Context): android.graphics.Typeface? = withContext(Dispatchers.IO) {
+    runCatching {
+        val directory = java.io.File(context.filesDir, "fonts").apply { mkdirs() }
+        val target = java.io.File(directory, "Inter.ttf")
+        if (!target.exists() || target.length() < 1024L) {
+            val temporary = java.io.File(directory, "Inter.ttf.part")
+            val connection = URL(INTER_FONT_URL).openConnection().apply {
+                connectTimeout = 8000
+                readTimeout = 15000
+                setRequestProperty("User-Agent", "AmberTV/1.0")
+            }
+            connection.getInputStream().use { input -> temporary.outputStream().use { output -> input.copyTo(output) } }
+            require(temporary.length() > 1024L) { "Google Font download was incomplete" }
+            if (target.exists()) target.delete()
+            check(temporary.renameTo(target)) { "Could not cache Google Font" }
+        }
+        android.graphics.Typeface.createFromFile(target)
+    }.getOrNull()
+}
+
+
 class MainActivity : ComponentActivity() {
-    private val ambientIdleHandler = Handler(Looper.getMainLooper())
-    private val ambientIdleStart = Runnable {
-        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-            runCatching { startActivity(Intent(this, AmberAmbientActivity::class.java)) }
-        }
-    }
-
-    private fun resetAmbientIdleTimer() {
-        ambientIdleHandler.removeCallbacks(ambientIdleStart)
-        val meta = getSharedPreferences("amber_tv_profiles", MODE_PRIVATE)
-        val profileId = meta.getString("active_profile", "profile_1") ?: "profile_1"
-        val prefs = getSharedPreferences("amber_tv_$profileId", MODE_PRIVATE)
-        val delayMinutes = prefs.getInt("ambient_start_delay_minutes", 5)
-        if (delayMinutes > 0 && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-            ambientIdleHandler.postDelayed(ambientIdleStart, delayMinutes * 60_000L)
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { Material3Theme { TvMaterialTheme { ProvideSmoothFocusScrolling { AmberHome() } } } }
     }
-
-    override fun onResume() {
-        super.onResume()
-        resetAmbientIdleTimer()
-    }
-
-    override fun onPause() {
-        ambientIdleHandler.removeCallbacks(ambientIdleStart)
-        super.onPause()
-    }
-
-    override fun onUserInteraction() {
-        super.onUserInteraction()
-        resetAmbientIdleTimer()
-    }
 }
-
 
 private fun openHomeSettings(context: Context) {
     val candidates = listOf(
@@ -283,49 +267,12 @@ private fun openHomeSettings(context: Context) {
 }
 
 private data class InstalledTvApp(val packageName: String, val activityName: String, val label: String, val icon: Drawable)
-private data class InstalledIconPack(val packageName: String, val label: String)
+private fun currentIconPack(context: Context): String = BUILTIN_CLEAR_PACK
 
-private fun loadInstalledIconPacks(pm: PackageManager): List<InstalledIconPack> {
-    val actions = listOf("org.adw.launcher.THEMES", "com.novalauncher.THEME", "com.teslacoilsw.launcher.THEME")
-    return actions.flatMap { action ->
-        @Suppress("DEPRECATION")
-        pm.queryIntentActivities(Intent(action), PackageManager.GET_META_DATA)
-    }.mapNotNull { info ->
-        val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-        runCatching {
-            val res = pm.getResourcesForApplication(pkg)
-            res.assets.open("appfilter.xml").close()
-            InstalledIconPack(pkg, info.loadLabel(pm)?.toString() ?: pkg)
-        }.getOrNull()
-    }.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
-}
-
-private fun currentIconPack(context: Context): String {
-    val active = context.getSharedPreferences(PROFILE_META_PREFS, 0).getString("active_profile", "profile_1") ?: "profile_1"
-    return context.getSharedPreferences("amber_tv_$active", 0).getString(KEY_ICON_PACK, "") ?: ""
-}
-
-private fun themedAppIcon(context: Context, app: InstalledTvApp): Drawable? {
-    val pack = currentIconPack(context).takeIf { it.isNotBlank() && it != BUILTIN_CLEAR_PACK } ?: return null
-    return runCatching {
-        val res = context.packageManager.getResourcesForApplication(pack)
-        val entries = iconPackEntries.getOrPut(pack) {
-            val xml = res.assets.open("appfilter.xml").bufferedReader().use { it.readText() }
-            Regex("""<item\s+component="ComponentInfo\{([^}]+)}"\s+drawable="([^"]+)"\s*/>""", RegexOption.DOT_MATCHES_ALL)
-                .findAll(xml).map { it.groupValues[1] to it.groupValues[2] }.toList()
-        }
-        val exact = app.packageName + "/" + app.activityName
-        val name = entries.firstOrNull { it.first == exact || it.first == "/" + app.activityName }?.second
-            ?: entries.firstOrNull { it.first.startsWith(app.packageName + "/") }?.second
-            ?: return@runCatching null
-        val id = res.getIdentifier(name, "drawable", pack).takeIf { it != 0 } ?: res.getIdentifier(name, "mipmap", pack)
-        if (id == 0) null else res.getDrawable(id, null)
-    }.getOrNull()
-}
 private fun appIconBitmap(context: Context, app: InstalledTvApp, removeAdaptiveBackground: Boolean, size: Int = 160): Bitmap {
-    val clearPack = currentIconPack(context) == BUILTIN_CLEAR_PACK
+    val clearPack = true // Amber Clear is the single supported icon style.
     val strip = removeAdaptiveBackground || clearPack
-    val baseDrawable = themedAppIcon(context, app) ?: app.icon
+    val baseDrawable = app.icon
     // Draw from a private copy so background icon rendering never races with other screens sharing the Drawable.
     val drawable = baseDrawable.constantState?.newDrawable()?.mutate() ?: baseDrawable
     val sourceSize = size * 2
@@ -433,7 +380,6 @@ private fun stripFlatBackground(px: IntArray, w: Int, h: Int): Boolean {
 // Icon cache + async icon rendering: app icons are rendered off the main thread and cached, so the
 // Home screen can draw its first frame without waiting for PackageManager / bitmap work.
 // ---------------------------------------------------------------------------------------------
-private val iconPackEntries = java.util.concurrent.ConcurrentHashMap<String, List<Pair<String, String>>>()
 private val appIconCache = android.util.LruCache<String, ImageBitmap>(128)
 private val EmptyIconBitmap: ImageBitmap by lazy { ImageBitmap(1, 1) }
 
@@ -537,7 +483,7 @@ private fun SettingsToggleRow(title: String, hint: String, glyph: String, checke
     SettingsGlassRow(title, if (checked) "On" else "Off", hint, glyph, onClick = onToggle, trailing = { LiquidSwitch(checked) })
 }
 
-private enum class Screen { HOME, SETTINGS, WALLPAPERS, AMBIENT, LAUNCHER, ALL_APPS, MANAGE_DOCK }
+private enum class Screen { HOME, SETTINGS, WALLPAPERS, ALL_APPS, MANAGE_DOCK }
 private data class AmberPalette(val surface: Color, val focus: Color, val accent: Color, val border: Color, val text: Color, val mutedText: Color)
 private val LocalAmberPalette = androidx.compose.runtime.staticCompositionLocalOf { AmberPalette(Color(0xB31A242B), Color(0xB34C6578), Color(0xFF78B7FF), Color(0x55FFFFFF), Color.White, Color.White.copy(alpha = .58f)) }
 
@@ -555,22 +501,6 @@ private fun loadInstalledTvApps(pm: PackageManager): List<InstalledTvApp> {
     return apps.sortedWith(compareBy<InstalledTvApp> { val i = preferred.indexOf(it.packageName); if (i < 0) Int.MAX_VALUE else i }.thenBy { it.label.lowercase() })
 }
 
-private data class WeatherInfo(val temperature: Int, val code: Int)
-
-private suspend fun fetchWeather(): WeatherInfo? = withContext(Dispatchers.IO) {
-    runCatching {
-        val connection = URL("https://api.open-meteo.com/v1/forecast?latitude=54.75&longitude=25.25&current=temperature_2m,weather_code&timezone=Europe%2FVilnius").openConnection().apply { connectTimeout = 5000; readTimeout = 5000 }
-        val json = JSONObject(connection.getInputStream().bufferedReader().use { it.readText() })
-        val current = json.getJSONObject("current")
-        WeatherInfo(current.getDouble("temperature_2m").toInt(), current.getInt("weather_code"))
-    }.getOrNull()
-}
-
-@Composable
-private fun WeatherChip(info: WeatherInfo) {
-    val icon = when (info.code) { 0 -> "☀"; 1, 2 -> "◐"; 3 -> "☁"; 45, 48 -> "≋"; in 51..67 -> "☂"; in 71..86 -> "❄"; in 95..99 -> "⚡"; else -> "☁" }
-    Text(icon + "  " + info.temperature + "°  Vilnius", color = Color.White.copy(alpha = .9f), fontSize = 16.sp, fontWeight = FontWeight.Light)
-}
 
 @Composable
 private fun AmberHome() {
@@ -585,22 +515,16 @@ private fun AmberHome() {
     val prefs = remember(activeProfileId) { context.getSharedPreferences("amber_tv_$activeProfileId", 0) }
     var themeMode by remember { mutableIntStateOf(prefs.getInt(KEY_THEME_MODE, 0).coerceIn(0, 1)) }
     var accentChoice by remember { mutableIntStateOf(prefs.getInt(KEY_ACCENT, 0).coerceIn(0, 10)) }
-    var surfaceChoice by remember { mutableIntStateOf(prefs.getInt(KEY_SURFACE, 0).coerceIn(0, 9)) }
     val accentColors = listOf(Color(0xFF78B7FF),Color(0xFFB69CFF),Color(0xFF72D6C1),Color(0xFFFFB86B),Color(0xFFFF82A8),Color(0xFFD0D5DA),Color(0xFFFFA6C9),Color(0xFFFFD166),Color(0xFFFF9B85),Color(0xFFC5A3FF),Color(0xFFA8D98B))
-    val surfaceColors = listOf(Color(0xFF17232C),Color(0xFF101820),Color(0xFF25212F),Color(0xFF202A24),Color(0xFF282828),Color(0xFF352432),Color(0xFF382F1D),Color(0xFF3A2925),Color(0xFF29233A),Color(0xFF263329))
-    val glassSurface = if (themeMode == 1) Color(0xDDEEF2F6) else surfaceColors[surfaceChoice].copy(alpha = .78f)
-    val glassFocus = accentColors[accentChoice].copy(alpha = if (themeMode == 1) .34f else .30f)
-    // App discovery + icon rendering run off the main thread; the splash stays up until the dock icons are ready.
+    val glassSurface = if (themeMode == 1) Color(0xFFF1F3F5) else Color(0xFF17232C)
+    val glassFocus = accentColors[accentChoice].copy(alpha = if (themeMode == 1) .22f else .30f)
+    // App discovery and icon rendering run off the main thread.
     var apps by remember { mutableStateOf<List<InstalledTvApp>>(emptyList()) }
-    var appsLoaded by remember { mutableStateOf(false) }
     var screen by remember { mutableStateOf(Screen.HOME) }
     var iconMode by remember { mutableIntStateOf(prefs.getInt(KEY_ICON_MODE, if (prefs.getBoolean(KEY_MONO, false)) 1 else 0).coerceIn(0, 2)) }
     val mono = iconMode != 0
     var removeIconBackground by remember { mutableStateOf(prefs.getBoolean(KEY_ICON_NO_BG, false)) }
-    var iconPackPackage by remember { mutableStateOf(prefs.getString(KEY_ICON_PACK, "") ?: "") }
-    var showIconPackPicker by remember { mutableStateOf(false) }
-    var installedIconPacks by remember { mutableStateOf<List<InstalledIconPack>>(emptyList()) }
-    var fontChoice by remember { mutableIntStateOf(prefs.getInt(KEY_FONT, 0)) }
+    var fontChoice by remember { mutableIntStateOf(if (prefs.getInt(KEY_FONT, 0) == 3) 3 else 0) }
     var wallpaperItems by remember {
         mutableStateOf(runCatching { parseWallpaperCatalog(prefs.getString(KEY_WALLPAPER_CACHE, null).orEmpty()) }.getOrDefault(emptyList()))
     }
@@ -610,13 +534,8 @@ private fun AmberHome() {
                 .takeIf { it >= 0 } ?: prefs.getInt(KEY_WALLPAPER, 0).coerceAtLeast(0)
         )
     }
-    var showWeather by remember { mutableStateOf(prefs.getBoolean(KEY_WEATHER, false)) }
     var showAppNames by remember { mutableStateOf(prefs.getBoolean(KEY_SHOW_APP_NAMES, true)) }
-    var desktopKenBurns by remember { mutableStateOf(prefs.getBoolean("desktop_ken_burns_enabled", false)) }
-    var desktopKenBurnsSpeed by remember { mutableFloatStateOf(prefs.getFloat("desktop_ken_burns_speed", 1f).coerceIn(.5f, 1.5f)) }
-    var desktopKenBurnsZoom by remember { mutableFloatStateOf(prefs.getFloat("desktop_ken_burns_zoom", 1.06f).coerceIn(1.02f, 1.15f)) }
-    var dockNoise by remember { mutableIntStateOf(prefs.getInt("dock_noise_level", 18).coerceIn(0, 100)) }
-    var dockBounceIntensity by remember { mutableFloatStateOf(prefs.getFloat("dock_bounce_intensity", 1f).coerceIn(0f, 2f)) }
+    val dockBounceIntensity = 0.55f
     var homeLayout by remember { mutableIntStateOf(prefs.getInt("home_layout", 0).coerceIn(0, 1)) }
     var homeSide by remember { mutableIntStateOf(prefs.getInt("home_side", 0).coerceIn(0, 1)) }
     var homeContentMode by remember { mutableIntStateOf(prefs.getInt("home_content_mode", 1).coerceIn(0, 2)) }
@@ -638,14 +557,11 @@ private fun AmberHome() {
     val homeScroller = remember(homeListState) { SmoothListScroller(homeListState, scope) }
     val dockScroller = remember(dockListState) { SmoothListScroller(dockListState, scope) }
     SideEffect {
-        // Bounce intensity 0 = critically damped (pure glide); higher values allow overshoot.
-        val damping = (1f - 0.22f * dockBounceIntensity).coerceIn(0.5f, 1f)
-        homeScroller.dampingRatio = damping
+        homeScroller.dampingRatio = 0.92f
         homeScroller.stiffness = 420f
-        dockScroller.dampingRatio = damping
+        dockScroller.dampingRatio = 0.90f
         dockScroller.stiffness = 380f
     }
-    var weather by remember { mutableStateOf<WeatherInfo?>(null) }
     var wakeRefreshTick by remember { mutableIntStateOf(0) }
     // Android TV's POWER button usually suspends the display without killing this process.
     // Listen for the screen waking so remote services refresh immediately instead of waiting for the next timer.
@@ -678,12 +594,7 @@ private fun AmberHome() {
         withContext(Dispatchers.Default) {
             loaded.filter { it.packageName in warmIds }.forEach { runCatching { cachedAppIcon(context, it, noBackground, 160) } }
         }
-        appsLoaded = true
-        installedIconPacks = withContext(Dispatchers.Default) {
-            runCatching { loadInstalledIconPacks(context.packageManager) }.getOrDefault(emptyList())
-        }
     }
-    var splashVisible by remember { mutableStateOf(true) }
     fun saveDock(value: List<String>) { dock = value; prefs.edit().putString(KEY_DOCK, value.joinToString("|")).apply() }
     fun moveDockItem(index: Int, delta: Int) { val target = index + delta; if (target in dock.indices) { val next = dock.toMutableList(); val item = next.removeAt(index); next.add(target, item); saveDock(next) } }
     fun launch(app: InstalledTvApp) {
@@ -692,21 +603,6 @@ private fun AmberHome() {
     BackHandler(showAddDockDialog || dockActionPackage != null || movingDockPackage != null || screen != Screen.HOME || dockWiggle) {
         when { showAddDockDialog -> showAddDockDialog = false; dockActionPackage != null -> dockActionPackage = null; movingDockPackage != null -> movingDockPackage = null; dockWiggle -> dockWiggle = false; else -> screen = if (screen == Screen.MANAGE_DOCK) Screen.SETTINGS else Screen.HOME }
     }
-    // Retry weather more frequently after failures; use a longer interval once it works.
-    LaunchedEffect(showWeather, wakeRefreshTick) {
-        if (showWeather) {
-            while (true) {
-                val result = fetchWeather()
-                weather = result
-                delay(if (result == null) 2 * 60 * 1000L else 30 * 60 * 1000L)
-            }
-        } else {
-            weather = null
-        }
-    }
-    // Dismiss the splash as soon as the apps are ready (was a fixed 1.8 s delay); hard cap as a safety net.
-    LaunchedEffect(appsLoaded) { if (appsLoaded) { delay(450); splashVisible = false } }
-    LaunchedEffect(Unit) { delay(6000); splashVisible = false }
     // The web catalog is the only wallpaper source. Keep its last successful copy as an offline cache.
     LaunchedEffect(wakeRefreshTick) {
         while (true) {
@@ -728,12 +624,14 @@ private fun AmberHome() {
             delay(if (remote.isEmpty()) 2 * 60 * 1000L else 15 * 60 * 1000L)
         }
     }
-    val font = when (fontChoice) { 1 -> FontFamily.Serif; 2 -> FontFamily.Monospace; else -> FontFamily.SansSerif }
+    var googleTypeface by remember { mutableStateOf<android.graphics.Typeface?>(null) }
+    LaunchedEffect(fontChoice) { if (fontChoice == 3 && googleTypeface == null) googleTypeface = downloadInterFont(context) }
+    val font = if (fontChoice == 3) googleTypeface?.let { FontFamily(it) } ?: FontFamily.SansSerif else FontFamily.SansSerif
 
-    CompositionLocalProvider(LocalAmberPalette provides AmberPalette(glassSurface, glassFocus, accentColors[accentChoice], if (themeMode == 1) Color.White.copy(alpha = .9f) else Color.White.copy(alpha = .38f), if (themeMode == 1) Color(0xFF17232C) else Color.White, if (themeMode == 1) Color(0xFF52616A) else Color.White.copy(alpha = .58f))) {
-    Box(Modifier.fillMaxSize().background(surfaceColors[surfaceChoice])) {
+    CompositionLocalProvider(LocalAmberPalette provides AmberPalette(glassSurface, glassFocus, accentColors[accentChoice], if (themeMode == 1) Color(0xFF17232C).copy(alpha = .22f) else Color.White.copy(alpha = .28f), if (themeMode == 1) Color(0xFF17232C) else Color.White, if (themeMode == 1) Color(0xFF52616A) else Color.White.copy(alpha = .58f))) {
+    Box(Modifier.fillMaxSize().background(if (themeMode == 1) Color(0xFFE9EDF0) else Color(0xFF080D12))) {
         wallpaperItems.getOrNull(wallpaperChoice)?.let { wallpaper ->
-            HomeWallpaper(wallpaper.url, desktopKenBurns, desktopKenBurnsSpeed, desktopKenBurnsZoom) { homeScroller.isMoving.value || dockScroller.isMoving.value }
+            HomeWallpaper(wallpaper.url)
         }
         AnimatedContent(
             targetState = screen,
@@ -747,10 +645,10 @@ private fun AmberHome() {
             Screen.HOME -> {
                 val homeApps = dock.mapNotNull { p -> apps.find { it.packageName == p } }
                 if (homeLayout == 0) {
-                    // ============================== DOCK (frosted glass, bottom) ==============================
+                    // ============================== DOCK (bottom) ==============================
                     Box(Modifier.fillMaxSize()) {
                         Row(Modifier.fillMaxWidth().padding(start = 72.dp, end = 76.dp, top = 24.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            HomeClock(font, showWeather, weather)
+                            HomeClock(font)
                             Row(Modifier.padding(horizontal = 4.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 ProfileHeaderButton { showProfiles = true }
                                 HeaderButton(Icons.Default.Apps, "All apps") { screen = Screen.ALL_APPS }
@@ -759,39 +657,14 @@ private fun AmberHome() {
                         }
                         val dockShape = RoundedCornerShape(36.dp)
                         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 74.dp, end = 74.dp, bottom = 40.dp).height(148.dp).clip(dockShape)) {
-                            // Frosted-glass surface. The grain is generated once and cached, so scrolling never redraws it.
+                            // Solid surface; keep the Dock independent of wallpaper blur and texture effects.
                             Box(
                                 Modifier.fillMaxSize()
                                     .clip(dockShape)
                                     .background(
-                                        Brush.verticalGradient(
-                                            listOf(
-                                                LocalAmberPalette.current.surface.copy(alpha = .58f),
-                                                LocalAmberPalette.current.surface.copy(alpha = .62f),
-                                                LocalAmberPalette.current.surface.copy(alpha = .84f)
-                                            )
-                                        )
+                                        LocalAmberPalette.current.surface.copy(alpha = 0.96f)
                                     )
-                                    .drawWithCache {
-                                        val level = dockNoise
-                                        val lights = ArrayList<androidx.compose.ui.geometry.Offset>()
-                                        val darks = ArrayList<androidx.compose.ui.geometry.Offset>()
-                                        if (level > 0) {
-                                            val random = kotlin.random.Random(7319)
-                                            val dotCount = (size.width * size.height / 105f * level / 100f).toInt()
-                                            repeat(dotCount) {
-                                                val point = androidx.compose.ui.geometry.Offset(random.nextFloat() * size.width, random.nextFloat() * size.height)
-                                                if (random.nextBoolean()) lights.add(point) else darks.add(point)
-                                            }
-                                        }
-                                        val grainAlpha = .11f * level / 100f
-                                        onDrawWithContent {
-                                            drawContent()
-                                            if (lights.isNotEmpty()) drawPoints(lights, PointMode.Points, Color.White.copy(alpha = grainAlpha), 1.3.dp.toPx(), StrokeCap.Round)
-                                            if (darks.isNotEmpty()) drawPoints(darks, PointMode.Points, Color.Black.copy(alpha = grainAlpha), 1.6.dp.toPx(), StrokeCap.Round)
-                                        }
-                                    }
-                                    .border(1.dp, Color.White.copy(alpha = .18f), dockShape)
+                                    .border(1.dp, Color.White.copy(alpha = .10f), dockShape)
                             )
                             WithoutAutoBringIntoView {
                                 LazyRow(
@@ -840,7 +713,7 @@ private fun AmberHome() {
                     // ============================== LIST (big type, no panel) ==============================
                     Box(Modifier.fillMaxSize()) {
                         Column(Modifier.align(Alignment.TopEnd).padding(top = 26.dp, end = 76.dp), horizontalAlignment = Alignment.End) {
-                            HomeClock(font, showWeather, weather, large = true, alignEnd = true)
+                            HomeClock(font, large = true, alignEnd = true)
                         }
                         val listAtLeft = homeSide == 0
                         WithoutAutoBringIntoView {
@@ -899,59 +772,30 @@ private fun AmberHome() {
                     }
                 }
             }
-            Screen.SETTINGS -> SettingsScreen(iconMode, removeIconBackground, fontChoice, wallpaperChoice, wallpaperItems.size, showAppNames,
-                themeMode = themeMode, accentChoice = accentChoice, surfaceChoice = surfaceChoice,
-                onTheme = { themeMode = it; prefs.edit().putInt(KEY_THEME_MODE, themeMode).apply() },
-                onAccent = { accentChoice = it; prefs.edit().putInt(KEY_ACCENT, accentChoice).apply() },
-                onSurface = { surfaceChoice = it; prefs.edit().putInt(KEY_SURFACE, surfaceChoice).apply() },
-                onIconMode = { iconMode = it; prefs.edit().putInt(KEY_ICON_MODE, iconMode).putBoolean(KEY_MONO, iconMode != 0).apply() },
-                onIconBackground = { removeIconBackground = it; prefs.edit().putBoolean(KEY_ICON_NO_BG, it).apply() },
-                iconPackName = if (iconPackPackage == BUILTIN_CLEAR_PACK) "Amber Clear · no background" else installedIconPacks.firstOrNull { it.packageName == iconPackPackage }?.label ?: if (iconPackPackage.isBlank()) "Default icons" else "Unavailable",
-                onIconPack = { showIconPackPicker = true },
+            Screen.SETTINGS -> SettingsScreen(
+                iconMode = iconMode,
+                fontChoice = fontChoice,
+                wallpaperChoice = wallpaperChoice,
+                wallpaperCount = wallpaperItems.size,
+                showAppNames = showAppNames,
+                themeMode = themeMode,
+                accentChoice = accentChoice,
+                onTheme = { themeMode = it; prefs.edit().putInt(KEY_THEME_MODE, it).apply() },
+                onAccent = { accentChoice = it; prefs.edit().putInt(KEY_ACCENT, it).apply() },
+                onIconMode = { iconMode = it; prefs.edit().putInt(KEY_ICON_MODE, it).putBoolean(KEY_MONO, it != 0).apply() },
                 onShowAppNames = { showAppNames = it; prefs.edit().putBoolean(KEY_SHOW_APP_NAMES, it).apply() },
-                onFont = { fontChoice = it; prefs.edit().putInt(KEY_FONT, fontChoice).apply() },
+                onFont = { fontChoice = it; prefs.edit().putInt(KEY_FONT, it).apply() },
                 onWallpaper = { screen = Screen.WALLPAPERS },
-                showWeather = showWeather,
-                onWeather = { showWeather = it; prefs.edit().putBoolean(KEY_WEATHER, it).apply() },
-                onAmbient = { screen = Screen.AMBIENT },
+                onHomeSettings = { openHomeSettings(context) },
+                onAccessibility = { runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } },
                 onSystem = { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } },
-                onDefaultLauncher = { screen = Screen.LAUNCHER },
-                desktopKenBurns = desktopKenBurns,
-                desktopKenBurnsSpeed = desktopKenBurnsSpeed,
-                desktopKenBurnsZoom = desktopKenBurnsZoom,
-                dockNoise = dockNoise,
-                onDockNoise = { level -> dockNoise = level; prefs.edit().putInt("dock_noise_level", level).apply() },
-                dockBounceIntensity = dockBounceIntensity,
-                onDockBounceIntensity = { value -> dockBounceIntensity = value; prefs.edit().putFloat("dock_bounce_intensity", value).apply() },
                 homeLayout = homeLayout, onHomeLayout = { homeLayout = it; prefs.edit().putInt("home_layout", it).apply() },
                 homeSide = homeSide, onHomeSide = { homeSide = it; prefs.edit().putInt("home_side", it).apply() },
                 homeContentMode = homeContentMode, onHomeContentMode = { homeContentMode = it; prefs.edit().putInt("home_content_mode", it).apply() },
                 homeIconPosition = homeIconPosition, onHomeIconPosition = { homeIconPosition = it; prefs.edit().putInt("home_icon_position", it).apply() },
                 homeFontSize = homeFontSize, onHomeFontSize = { homeFontSize = it; prefs.edit().putInt("list_font_size", it).apply() },
                 homeIconSize = homeIconSize, onHomeIconSize = { homeIconSize = it; prefs.edit().putInt("list_icon_size", it).apply() },
-                onDesktopKenBurns = { enabled -> desktopKenBurns = enabled; prefs.edit().putBoolean("desktop_ken_burns_enabled", enabled).apply() },
-                onDesktopKenBurnsSpeed = { speed -> desktopKenBurnsSpeed = speed; prefs.edit().putFloat("desktop_ken_burns_speed", speed).apply() },
-                onDesktopKenBurnsZoom = { zoom -> desktopKenBurnsZoom = zoom; prefs.edit().putFloat("desktop_ken_burns_zoom", zoom).apply() },
                 onBack = { screen = Screen.HOME })
-            Screen.AMBIENT -> AmbientSettingsScreen(prefs, onBack = { screen = Screen.SETTINGS }, onStartNow = { runCatching { context.startActivity(Intent(context, AmberAmbientActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } })
-            Screen.LAUNCHER -> LauncherSwitcherScreen(
-                onBack = { screen = Screen.SETTINGS },
-                onAmberTv = {
-                    val manager = if (android.os.Build.VERSION.SDK_INT >= 29) context.getSystemService(android.app.role.RoleManager::class.java) else null
-                    val request = manager?.takeIf { it.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME) }?.createRequestRoleIntent(android.app.role.RoleManager.ROLE_HOME)
-                    if (request != null) runCatching { context.startActivity(request) }.onFailure { openHomeSettings(context) } else openHomeSettings(context)
-                },
-                onGoogleTv = {
-                    val googlePackage = "com.google.android.apps.tv.launcherx"
-                    val disabled = runCatching { !context.packageManager.getApplicationInfo(googlePackage, PackageManager.MATCH_DISABLED_COMPONENTS).enabled }.getOrDefault(false)
-                    if (disabled) {
-                        runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$googlePackage"))) }.onFailure { openHomeSettings(context) }
-                    } else openHomeSettings(context)
-                },
-                onHomeButtonHelper = {
-                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                }
-            )
             Screen.WALLPAPERS -> if (wallpaperItems.isNotEmpty()) WallpaperLibraryScreen(wallpaperItems, wallpaperChoice.coerceIn(wallpaperItems.indices), dock.mapNotNull { p -> apps.find { it.packageName == p } }, mono, font, onSelect = { index ->
                     wallpaperChoice = index
                     remoteWallpaperId(prefs, wallpaperItems.getOrNull(index)?.id)
@@ -977,7 +821,6 @@ private fun AmberHome() {
                 onMove = { movingDockPackage = selectedApp.packageName; dockActionPackage = null },
                 onRemove = { saveDock(dock - selectedApp.packageName); dockActionPackage = null })
         }
-        if (showIconPackPicker) IconPackPickerDialog(installedIconPacks, iconPackPackage, onSelect = { pack -> iconPackPackage = pack; prefs.edit().putString(KEY_ICON_PACK, pack).apply(); showIconPackPicker = false }, onClose = { showIconPackPicker = false })
         if (showProfiles) ProfilePickerDialog(profiles, activeProfileId,
             onSelect = { p -> activeProfileId=p.id; saveProfiles(context,profiles,p.id); showProfiles=false; activity?.recreate() },
             onAdd = { val id="profile_${System.currentTimeMillis()}"; val name=if(profiles.none { it.name=="Dukra" }) "Dukra" else "Profilis ${profiles.size+1}"; profiles=profiles+LocalProfile(id,name); saveProfiles(context,profiles,activeProfileId) },
@@ -987,40 +830,10 @@ private fun AmberHome() {
         renameProfile?.let { profile -> ProfileRenameDialog(profile.name, onSave = { newName -> profiles=profiles.map { if(it.id==profile.id) it.copy(name=newName) else it }; saveProfiles(context,profiles,activeProfileId); renameProfile=null }, onClose = { renameProfile=null }) }
         if (showAddDockDialog) AddDockDialog(apps, dock, iconMode, removeIconBackground, font,
             onApply = { selected -> saveDock(selected.map { it.packageName }) }, onClose = { showAddDockDialog = false })
-        AnimatedVisibility(visible = splashVisible, exit = fadeOut(tween(420))) { AmberBootSplash() }
     }
     }
 }
 
-@Composable
-private fun AmberBootSplash() {
-    val context = LocalContext.current
-    val icon = remember { context.packageManager.getApplicationIcon(context.packageName).toBitmap(320, 320).asImageBitmap() }
-    val transition = rememberInfiniteTransition(label = "amber-glow")
-    val glowAlpha = transition.animateFloat(0.07f, 0.13f, infiniteRepeatable(tween(1900, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "glow-alpha")
-    val scale = transition.animateFloat(0.985f, 1.015f, infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "scale")
-    Box(Modifier.fillMaxSize().background(Color(0xFF050607)), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Box(contentAlignment = Alignment.Center) {
-                // Glow follows the crystal silhouette and stays clear of the wordmark.
-                Image(
-                    icon,
-                    null,
-                    Modifier.size(62.dp).graphicsLayer { alpha = glowAlpha.value }.blur(7.dp),
-                    contentScale = ContentScale.Fit,
-                    colorFilter = ColorFilter.tint(Color(0xFFFFA52B))
-                )
-                Image(
-                    icon,
-                    "Amber crystal",
-                    Modifier.size(58.dp).graphicsLayer { scaleX = scale.value; scaleY = scale.value },
-                    contentScale = ContentScale.Fit
-                )
-            }
-            Text("AMBER TV", color = Color.White.copy(alpha = 0.88f), fontSize = 7.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp)
-        }
-    }
-}
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -1189,97 +1002,87 @@ private fun WallpaperLibraryScreen(
 }
 
 @Composable
-private fun SettingsScreen(iconMode: Int, removeIconBackground: Boolean, fontChoice: Int, wallpaperChoice: Int, wallpaperCount: Int, showAppNames: Boolean, themeMode: Int, accentChoice: Int, surfaceChoice: Int, onTheme: (Int) -> Unit, onAccent: (Int) -> Unit, onSurface: (Int) -> Unit, onShowAppNames: (Boolean) -> Unit, showWeather: Boolean, onWeather: (Boolean) -> Unit, onIconMode: (Int) -> Unit, onIconBackground: (Boolean) -> Unit, iconPackName: String, onIconPack: () -> Unit, onFont: (Int) -> Unit, onWallpaper: () -> Unit, onAmbient: () -> Unit, onSystem: () -> Unit, onDefaultLauncher: () -> Unit, desktopKenBurns: Boolean, desktopKenBurnsSpeed: Float, desktopKenBurnsZoom: Float, dockNoise: Int, onDockNoise: (Int) -> Unit, dockBounceIntensity: Float, onDockBounceIntensity: (Float) -> Unit, homeLayout: Int, onHomeLayout: (Int) -> Unit, homeSide: Int, onHomeSide: (Int) -> Unit, homeContentMode: Int, onHomeContentMode: (Int) -> Unit, homeIconPosition: Int, onHomeIconPosition: (Int) -> Unit, homeFontSize: Int, onHomeFontSize: (Int) -> Unit, homeIconSize: Int, onHomeIconSize: (Int) -> Unit, onDesktopKenBurns: (Boolean) -> Unit, onDesktopKenBurnsSpeed: (Float) -> Unit, onDesktopKenBurnsZoom: (Float) -> Unit, onBack: () -> Unit) {
+private fun SettingsScreen(
+    iconMode: Int,
+    fontChoice: Int,
+    wallpaperChoice: Int,
+    wallpaperCount: Int,
+    showAppNames: Boolean,
+    themeMode: Int,
+    accentChoice: Int,
+    onTheme: (Int) -> Unit,
+    onAccent: (Int) -> Unit,
+    onShowAppNames: (Boolean) -> Unit,
+    onIconMode: (Int) -> Unit,
+    onFont: (Int) -> Unit,
+    onWallpaper: () -> Unit,
+    onHomeSettings: () -> Unit,
+    onAccessibility: () -> Unit,
+    onSystem: () -> Unit,
+    homeLayout: Int,
+    onHomeLayout: (Int) -> Unit,
+    homeSide: Int,
+    onHomeSide: (Int) -> Unit,
+    homeContentMode: Int,
+    onHomeContentMode: (Int) -> Unit,
+    homeIconPosition: Int,
+    onHomeIconPosition: (Int) -> Unit,
+    homeFontSize: Int,
+    onHomeFontSize: (Int) -> Unit,
+    homeIconSize: Int,
+    onHomeIconSize: (Int) -> Unit,
+    onBack: () -> Unit
+) {
     var choiceDialog by remember { mutableStateOf<SettingsChoice?>(null) }
     var category by remember { mutableIntStateOf(0) }
     val palette = LocalAmberPalette.current
-    val categories = listOf("Appearance" to "✦", "Home screen" to "⌂", "Dock & icons" to "◈", "Wallpaper & motion" to "▧", "Ambient & weather" to "◷", "System" to "⚙")
-    val iconModes = listOf("Full color", "Monochrome", "Mono · color on focus")
-    val fonts = listOf("Sans Serif", "Serif", "Monospace")
+    val categories = listOf("Appearance" to "✦", "Home screen" to "⌂", "Dock & icons" to "◈", "Wallpaper" to "▧", "System" to "⚙")
+    val iconModes = listOf("Full colour", "Monochrome", "Mono · colour on focus")
+    val fonts = listOf("System", "Inter · Google Fonts")
     val accents = listOf("Ice blue", "Lavender", "Mint", "Amber", "Rose", "Neutral", "Pink", "Soft yellow", "Peach", "Lilac", "Sage")
-    val tints = listOf("Deep blue", "Midnight", "Plum", "Forest", "Graphite", "Berry", "Honey", "Rosewood", "Violet", "Sage")
-    val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f)
-    val speedLabels = listOf("0.5×", "0.75×", "1.0×", "1.25×", "1.5×")
-    val zooms = listOf(1.02f, 1.04f, 1.06f, 1.08f, 1.10f, 1.12f, 1.15f)
-    val zoomLabels = listOf("2%", "4%", "6%", "8%", "10%", "12%", "15%")
-    val grainLabels = listOf("Off", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%")
-    val paneShape = RoundedCornerShape(32.dp)
-    Row(
-        Modifier.fillMaxSize().padding(start = 76.dp, end = 76.dp, top = 30.dp, bottom = 30.dp),
-        horizontalArrangement = Arrangement.spacedBy(30.dp)
-    ) {
-        Column(Modifier.width(310.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val paneShape = RoundedCornerShape(24.dp)
+    Row(Modifier.fillMaxSize().padding(start = 76.dp, end = 76.dp, top = 30.dp, bottom = 30.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        Column(Modifier.width(290.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ScreenTitle("Settings", onBack)
-            Text("Make Amber TV feel like yours", color = palette.text.copy(alpha = .6f), fontSize = 14.sp, modifier = Modifier.padding(start = 66.dp, bottom = 14.dp))
-            categories.forEachIndexed { index, entry ->
-                SettingsRailItem(entry.first, entry.second, selected = category == index, onFocus = { category = index })
-            }
+            Text("Simple settings, no extra effects", color = palette.mutedText, fontSize = 13.sp, modifier = Modifier.padding(start = 66.dp, bottom = 12.dp))
+            categories.forEachIndexed { index, entry -> SettingsRailItem(entry.first, entry.second, selected = category == index, onFocus = { category = index }) }
         }
-        Box(
-            Modifier.weight(1f).fillMaxHeight().clip(paneShape)
-                .background(palette.surface.copy(alpha = .46f))
-                .border(1.dp, palette.border.copy(alpha = .5f), paneShape)
-        ) {
-            AnimatedContent(
-                targetState = category,
-                transitionSpec = {
-                    val dir = if (targetState > initialState) 1 else -1
-                    (fadeIn(tween(300, easing = FastOutSlowInEasing)) + slideInVertically(animationSpec = spring(dampingRatio = .72f, stiffness = 260f)) { fullHeight -> fullHeight / 9 * dir } + scaleIn(initialScale = .975f, animationSpec = tween(300, easing = FastOutSlowInEasing))) togetherWith
-                        (fadeOut(tween(150)) + slideOutVertically(animationSpec = tween(150)) { fullHeight -> -fullHeight / 24 } + scaleOut(targetScale = .985f, animationSpec = tween(150)))
-                },
-                label = "settings-pane"
-            ) { current ->
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.weight(1f).fillMaxHeight().clip(paneShape).background(palette.surface).border(1.dp, palette.border.copy(alpha = .35f), paneShape)) {
+            AnimatedContent(targetState = category, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "settings-pane") { current ->
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     when (current) {
                         0 -> {
-                            item { SettingsGlassRow("Theme", if (themeMode == 0) "Dark" else "Light", "Switch light and dark appearance", "◐", onClick = { choiceDialog = SettingsChoice("Theme", listOf("Dark", "Light"), themeMode, onTheme) }) }
-                            item { SettingsGlassRow("Accent colour", accents[accentChoice.coerceIn(accents.indices)], "Change focus and highlight colour", "✦", onClick = { choiceDialog = SettingsChoice("Accent colour", accents, accentChoice, onAccent) }) }
-                            item { SettingsGlassRow("Glass tint", tints[surfaceChoice.coerceIn(tints.indices)], "Change translucent surface tone", "◧", onClick = { choiceDialog = SettingsChoice("Glass tint", tints, surfaceChoice, onSurface) }) }
-                            item { SettingsGlassRow("Typography", fonts[fontChoice.coerceIn(fonts.indices)], "Change the system typeface", "Aa", onClick = { choiceDialog = SettingsChoice("Typography", fonts, fontChoice, onFont) }) }
+                            item { SettingsGlassRow("Theme", if (themeMode == 0) "Dark" else "Light", "Dark or light appearance", "◐", onClick = { choiceDialog = SettingsChoice("Theme", listOf("Dark", "Light"), themeMode, onTheme) }) }
+                            item { SettingsGlassRow("Accent colour", accents[accentChoice.coerceIn(accents.indices)], "Focus and highlight colour", "✦", onClick = { choiceDialog = SettingsChoice("Accent colour", accents, accentChoice, onAccent) }) }
+                            item { SettingsGlassRow("Typography", fonts[if (fontChoice == 3) 1 else 0], "System default or optional Inter from Google Fonts", "Aa", onClick = { choiceDialog = SettingsChoice("Typography", fonts, if (fontChoice == 3) 1 else 0) { onFont(if (it == 1) 3 else 0) } }) }
                         }
                         1 -> {
-                            item { SettingsGlassRow("Layout", if (homeLayout == 0) "Dock" else "List", "Dock: frosted glass bar at the bottom · List: big type on the wallpaper", "▤", onClick = { choiceDialog = SettingsChoice("Home layout", listOf("Dock", "List"), homeLayout, onHomeLayout) }) }
+                            item { SettingsGlassRow("Layout", if (homeLayout == 0) "Dock" else "List", "Switch between the Dock and List home layouts", "▤", onClick = { choiceDialog = SettingsChoice("Home layout", listOf("Dock", "List"), homeLayout, onHomeLayout) }) }
                             if (homeLayout == 1) {
-                            item { SettingsGlassRow("Position", if (homeSide == 0) "Left" else "Right", "Place the app list on either side", "↔", onClick = { choiceDialog = SettingsChoice("Home position", listOf("Left", "Right"), homeSide, onHomeSide) }) }
-                            item { SettingsGlassRow("Content", listOf("Icons only", "Icons and text", "Text only")[homeContentMode], "Choose what each app entry displays", "◈", onClick = { choiceDialog = SettingsChoice("Home content", listOf("Icons only", "Icons and text", "Text only"), homeContentMode, onHomeContentMode) }) }
-                            item { SettingsGlassRow("Icon position", if (homeIconPosition == 0) "Left / Top" else "Right / Bottom", "Choose the icon placement relative to its label", "⇄", onClick = { choiceDialog = SettingsChoice("Home icon position", listOf("Left / Top", "Right / Bottom"), homeIconPosition, onHomeIconPosition) }) }
-                            item { SettingsGlassRow("Font size", "$homeFontSize sp", "Set the app label size", "Aa", onClick = { val v = listOf(24, 28, 32, 36, 40, 44, 48, 56, 64); choiceDialog = SettingsChoice("Home font size", v.map { "$it sp" }, v.indexOf(homeFontSize).coerceAtLeast(0)) { onHomeFontSize(v[it]) } }) }
-                            item { SettingsGlassRow("Font family", fonts[fontChoice.coerceIn(fonts.indices)], "Change the Home app label typeface", "Aa", onClick = { choiceDialog = SettingsChoice("Typography", fonts, fontChoice, onFont) }) }
-                            item { SettingsGlassRow("Icon size", "$homeIconSize dp", "Adjust the app icon dimensions", "▣", onClick = { val v = listOf(20, 24, 28, 32, 36, 42, 48, 56, 64); choiceDialog = SettingsChoice("Home icon size", v.map { "$it dp" }, v.indexOf(homeIconSize).coerceAtLeast(0)) { onHomeIconSize(v[it]) } }) }
+                                item { SettingsGlassRow("Position", if (homeSide == 0) "Left" else "Right", "Place the app list on either side", "↔", onClick = { choiceDialog = SettingsChoice("Home position", listOf("Left", "Right"), homeSide, onHomeSide) }) }
+                                item { SettingsGlassRow("Content", listOf("Icons only", "Icons and text", "Text only")[homeContentMode], "Choose what each app entry displays", "◈", onClick = { choiceDialog = SettingsChoice("Home content", listOf("Icons only", "Icons and text", "Text only"), homeContentMode, onHomeContentMode) }) }
+                                item { SettingsGlassRow("Icon position", if (homeIconPosition == 0) "Left / Top" else "Right / Bottom", "Icon placement relative to the label", "⇄", onClick = { choiceDialog = SettingsChoice("Home icon position", listOf("Left / Top", "Right / Bottom"), homeIconPosition, onHomeIconPosition) }) }
+                                item { SettingsGlassRow("Font size", "$homeFontSize sp", "App label size", "Aa", onClick = { val values = listOf(24,28,32,36,40,44,48,56,64); choiceDialog = SettingsChoice("Home font size", values.map { "$it sp" }, values.indexOf(homeFontSize).coerceAtLeast(0)) { onHomeFontSize(values[it]) } }) }
+                                item { SettingsGlassRow("Icon size", "$homeIconSize dp", "App icon dimensions", "▣", onClick = { val values = listOf(20,24,28,32,36,42,48,56,64); choiceDialog = SettingsChoice("Home icon size", values.map { "$it dp" }, values.indexOf(homeIconSize).coerceAtLeast(0)) { onHomeIconSize(values[it]) } }) }
                             }
                         }
                         2 -> {
-                            item { SettingsGlassRow("Icon style", iconModes[iconMode.coerceIn(iconModes.indices)], "Choose how app icons look", "◈", onClick = { choiceDialog = SettingsChoice("Icon style", iconModes, iconMode, onIconMode) }) }
-                            item { SettingsToggleRow("Hide icon background", "Remove adaptive icon background where supported", "◉", removeIconBackground) { onIconBackground(!removeIconBackground) } }
-                            item { SettingsGlassRow("Icon pack", iconPackName, "Amber Clear (built in, no backgrounds) or an installed pack", "◈", onClick = onIconPack) }
-                            item { SettingsToggleRow("App names", "Show names below Dock icons (off = larger icons)", "Aa", showAppNames) { onShowAppNames(!showAppNames) } }
-                            item { SettingsGlassRow("Dock grain", if (dockNoise == 0) "Off" else "$dockNoise%", "Fine noise texture on the frosted-glass Dock", "▦", onClick = { choiceDialog = SettingsChoice("Dock grain", grainLabels, (dockNoise / 10).coerceIn(0, 10)) { onDockNoise(if (it == 0) 0 else it * 10) } }) }
-                            item { SettingsGlassRow("Dock bounce intensity", if (dockBounceIntensity == 0f) "Off" else "${(dockBounceIntensity * 100).toInt()}%", "Control how strongly the Dock reacts when moving focus", "↕", onClick = { choiceDialog = SettingsChoice("Dock bounce intensity", listOf("Off", "25%", "50%", "75%", "100%", "125%", "150%", "175%", "200%"), (dockBounceIntensity * 4).toInt().coerceIn(0, 8)) { onDockBounceIntensity(it * .25f) } }) }
+                            item { SettingsGlassRow("Icon style", "Amber Clear", "Built-in icons with transparent backgrounds", "◈", onClick = {}) }
+                            item { SettingsGlassRow("Colour", iconModes[iconMode.coerceIn(iconModes.indices)], "Full colour or monochrome app icons", "◉", onClick = { choiceDialog = SettingsChoice("Icon colour", iconModes, iconMode, onIconMode) }) }
+                            item { SettingsToggleRow("App names", "Show names below Dock icons", "Aa", showAppNames) { onShowAppNames(!showAppNames) } }
                         }
-                        3 -> {
-                            item { SettingsGlassRow("Wallpapers", "${wallpaperChoice + 1} of $wallpaperCount", "Online library · choose your look", "▧", onClick = onWallpaper) }
-                            item { SettingsToggleRow("Desktop Ken Burns", "Subtle zoom and pan on the Home background", "◫", desktopKenBurns) { onDesktopKenBurns(!desktopKenBurns) } }
-                            if (desktopKenBurns) {
-                                item { SettingsGlassRow("Motion speed", speedLabels[speeds.indexOf(desktopKenBurnsSpeed).coerceAtLeast(0)], "Choose how quickly the wallpaper moves", "↗", onClick = { choiceDialog = SettingsChoice("Desktop motion speed", speedLabels, speeds.indexOf(desktopKenBurnsSpeed).coerceAtLeast(0)) { onDesktopKenBurnsSpeed(speeds[it]) } }) }
-                                item { SettingsGlassRow("Zoom amount", "${((desktopKenBurnsZoom - 1f) * 100).toInt()}%", "Choose the amount of zoom", "⊕", onClick = { choiceDialog = SettingsChoice("Desktop zoom", zoomLabels, zooms.indexOf(desktopKenBurnsZoom).coerceAtLeast(0)) { onDesktopKenBurnsZoom(zooms[it]) } }) }
-                            }
-                        }
-                        4 -> {
-                            item { SettingsGlassRow("Amber Ambient", "Customize", "Clock, date, slideshow, OLED dimming", "◷", onClick = onAmbient) }
-                            item { SettingsToggleRow("Weather", "Current conditions on Home · Vilnius", "☼", showWeather) { onWeather(!showWeather) } }
-                        }
+                        3 -> item { SettingsGlassRow("Online wallpapers", if (wallpaperCount > 0) "${(wallpaperChoice + 1).coerceAtMost(wallpaperCount)} of $wallpaperCount" else "Unavailable", "One still image · cached on this device", "▧", onClick = onWallpaper) }
                         else -> {
-                            item { SettingsGlassRow("Default launcher", "Amber TV or Google TV", "Change which Home app opens when you press Home", "⌂", onClick = onDefaultLauncher) }
-                            item { SettingsGlassRow("Device Settings", "Network · Display · System", "Android preferences", "⚙", onClick = onSystem) }
+                            item { SettingsGlassRow("Default Home app", "Android settings", "Choose which launcher opens with the Home button", "⌂", onClick = onHomeSettings) }
+                            item { SettingsGlassRow("Home button helper", "Accessibility settings", "Enable the Amber TV Home button service", "⌘", onClick = onAccessibility) }
+                            item { SettingsGlassRow("Device settings", "Android settings", "Network, display and system", "⚙", onClick = onSystem) }
                         }
                     }
                 }
             }
         }
     }
-    choiceDialog?.let { choice ->
-        SettingsChoiceDialog(choice.title, choice.options, choice.selected, onSelect = { choice.onSelect(it); choiceDialog = null }, onClose = { choiceDialog = null })
-    }
+    choiceDialog?.let { choice -> SettingsChoiceDialog(choice.title, choice.options, choice.selected, onSelect = { choice.onSelect(it); choiceDialog = null }, onClose = { choiceDialog = null }) }
 }
 
 private data class SettingsChoice(val title: String, val options: List<String>, val selected: Int, val onSelect: (Int) -> Unit)
@@ -1293,8 +1096,7 @@ private fun SettingsChoiceDialog(title: String, options: List<String>, selected:
             Text(title, color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
             Text("Choose an option", color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
             val accentSwatches = listOf(Color(0xFF78B7FF),Color(0xFFB69CFF),Color(0xFF72D6C1),Color(0xFFFFB86B),Color(0xFFFF82A8),Color(0xFFD0D5DA),Color(0xFFFFA6C9),Color(0xFFFFD166),Color(0xFFFF9B85),Color(0xFFC5A3FF),Color(0xFFA8D98B))
-            val surfaceSwatches = listOf(Color(0xFF17232C),Color(0xFF101820),Color(0xFF25212F),Color(0xFF202A24),Color(0xFF282828),Color(0xFF352432),Color(0xFF382F1D),Color(0xFF3A2925),Color(0xFF29233A),Color(0xFF263329))
-            val swatches = when (title) { "Accent colour" -> accentSwatches; "Glass tint" -> surfaceSwatches; else -> emptyList() }
+            val swatches = if (title == "Accent colour") accentSwatches else emptyList()
             LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(options.size) { index ->
                     val active = index == selected
@@ -1314,85 +1116,10 @@ private fun SettingsChoiceDialog(title: String, options: List<String>, selected:
     }
 }
 
-@Composable
-private fun IconPackPickerDialog(packs: List<InstalledIconPack>, selectedPackage: String, onSelect: (String) -> Unit, onClose: () -> Unit) {
-    Dialog(onDismissRequest = onClose) {
-        Column(Modifier.width(560.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xF21A242C))
-            .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(28.dp)).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Icon packs", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
-            Text("Installed separately on this device", color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
-            TvSurface(onClick = { onSelect("") }, modifier = Modifier.fillMaxWidth().height(58.dp),
-                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
-                colors = ClickableSurfaceDefaults.colors(containerColor = if (selectedPackage.isBlank()) Color(0x553D7890) else Color(0x22FFFFFF), focusedContainerColor = LocalAmberPalette.current.focus)) {
-                Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Default app icons", color = Color.White, fontSize = 17.sp)
-                    Spacer(Modifier.weight(1f))
-                    if (selectedPackage.isBlank()) Text("ACTIVE", color = LocalAmberPalette.current.accent, fontSize = 11.sp)
-                }
-            }
-            TvSurface(onClick = { onSelect(BUILTIN_CLEAR_PACK) }, modifier = Modifier.fillMaxWidth().height(64.dp),
-                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
-                colors = ClickableSurfaceDefaults.colors(containerColor = if (selectedPackage == BUILTIN_CLEAR_PACK) Color(0x553D7890) else Color(0x22FFFFFF), focusedContainerColor = LocalAmberPalette.current.focus)) {
-                Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Amber Clear", color = Color.White, fontSize = 17.sp)
-                        Text("Built in · every icon without its background", color = Color.White.copy(alpha = .6f), fontSize = 12.sp)
-                    }
-                    if (selectedPackage == BUILTIN_CLEAR_PACK) Text("ACTIVE", color = LocalAmberPalette.current.accent, fontSize = 11.sp)
-                }
-            }
-            if (packs.isEmpty()) Text("No compatible icon packs found. Install an ADW / Blueprint-compatible pack first.", color = Color.White.copy(alpha = .72f), fontSize = 14.sp)
-            packs.forEach { pack ->
-                TvSurface(onClick = { onSelect(pack.packageName) }, modifier = Modifier.fillMaxWidth().height(58.dp),
-                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
-                    colors = ClickableSurfaceDefaults.colors(containerColor = if (selectedPackage == pack.packageName) Color(0x553D7890) else Color(0x22FFFFFF), focusedContainerColor = LocalAmberPalette.current.focus)) {
-                    Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(pack.label, color = Color.White, fontSize = 17.sp)
-                        Spacer(Modifier.weight(1f))
-                        if (selectedPackage == pack.packageName) Text("ACTIVE", color = LocalAmberPalette.current.accent, fontSize = 11.sp)
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
-private fun SettingsTile(title: String, value: String, hint: String, glyph: String, onClick: () -> Unit) {
-    val palette = LocalAmberPalette.current
-    @OptIn(ExperimentalTvMaterial3Api::class)
-    TvSurface(onClick, Modifier.fillMaxWidth().height(142.dp), shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(22.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = palette.surface, focusedContainerColor = palette.focus),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.025f)) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 15.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Text(glyph, color = palette.text.copy(alpha = .9f), fontSize = 25.sp, fontWeight = FontWeight.Light)
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, color = palette.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text(value, color = palette.text.copy(alpha = .88f), fontSize = 14.sp)
-                Text(hint, color = palette.mutedText.copy(alpha = .9f), fontSize = 11.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingRow(title: String, value: String, hint: String, onClick: () -> Unit) {
-    @OptIn(ExperimentalTvMaterial3Api::class)
-    TvSurface(onClick, Modifier.fillMaxWidth().height(76.dp), shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(16.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = LocalAmberPalette.current.surface, focusedContainerColor = LocalAmberPalette.current.focus),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f)) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold); Text(hint, color = Color(0xFFB7C2C9), fontSize = 12.sp) }
-            Text(value, color = Color.White, fontSize = 16.sp)
-        }
-    }
-}
-
-@Composable
-private fun HomeClock(font: FontFamily, showWeather: Boolean, weather: WeatherInfo?, large: Boolean = false, alignEnd: Boolean = false) {
+private fun HomeClock(font: FontFamily, large: Boolean = false, alignEnd: Boolean = false) {
     var now by remember { mutableStateOf(LocalDateTime.now()) }
-    // Recomposes once per minute and only this small subtree, never the whole Home screen / app list.
     LaunchedEffect(Unit) {
         while (true) {
             now = LocalDateTime.now()
@@ -1400,49 +1127,20 @@ private fun HomeClock(font: FontFamily, showWeather: Boolean, weather: WeatherIn
         }
     }
     Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start) {
-        Text(now.format(DateTimeFormatter.ofPattern("H:mm")), color = Color.White, fontSize = if (large) 44.sp else 36.sp, fontWeight = if (large) FontWeight.Medium else FontWeight.Light, fontFamily = font)
-        if (showWeather) {
-            if (weather != null) WeatherChip(weather)
-            else Text("Weather unavailable · retrying", color = Color.White.copy(alpha = .65f), fontSize = 13.sp)
-        }
+        Text(now.format(DateTimeFormatter.ofPattern("H:mm")), color = if (LocalAmberPalette.current.text == Color.White) Color.White else Color(0xFF17232C), fontSize = if (large) 44.sp else 36.sp, fontWeight = if (large) FontWeight.Medium else FontWeight.Light, fontFamily = font)
     }
 }
 
 @Composable
-private fun HomeWallpaper(url: String, kenBurns: Boolean, speed: Float, zoom: Float, paused: () -> Boolean) {
+private fun HomeWallpaper(url: String) {
     val context = LocalContext.current
-    val request = remember(url) { ImageRequest.Builder(context).data(url).crossfade(450).build() }
-    val progress = remember { Animatable(0f) }
-    val goingForward = remember { booleanArrayOf(true) }
-    // Ken Burns only runs when enabled, and freezes while the Home list is scrolling so the GPU
-    // can spend every frame on the list instead of the background.
-    LaunchedEffect(kenBurns, speed) {
-        if (!kenBurns) { progress.snapTo(0f); return@LaunchedEffect }
-        val fullDuration = (45_000f / speed).toInt().coerceIn(20_000, 120_000)
-        snapshotFlow { paused() }.collectLatest { isPaused ->
-            if (!isPaused) {
-                while (true) {
-                    val target = if (goingForward[0]) 1f else 0f
-                    val distance = abs(target - progress.value)
-                    progress.animateTo(target, tween((fullDuration * distance).toInt().coerceAtLeast(1), easing = LinearEasing))
-                    goingForward[0] = !goingForward[0]
-                }
-            }
-        }
+    val request = remember(url) {
+        ImageRequest.Builder(context).data(url)
+            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+            .crossfade(220).build()
     }
-    AsyncImage(
-        model = request, contentDescription = null,
-        modifier = Modifier.fillMaxSize().graphicsLayer {
-            if (kenBurns) {
-                val p = progress.value
-                val scale = 1f + (zoom - 1f) * p
-                scaleX = scale; scaleY = scale
-                translationX = size.width * .006f * p
-                translationY = -size.height * .004f * p
-            }
-        },
-        contentScale = ContentScale.Crop
-    )
+    AsyncImage(model = request, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)

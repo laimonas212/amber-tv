@@ -16,11 +16,10 @@ android {
     }
     buildTypes {
         release {
-            // Release build = non-debuggable + R8 shrinking. Much faster cold start than the debug APK.
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so `adb install` works without setting up a keystore.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -48,6 +47,5 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.tv:tv-material:1.0.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("com.airbnb.android:lottie-compose:6.6.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
