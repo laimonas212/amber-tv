@@ -72,7 +72,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -105,7 +104,6 @@ import androidx.tv.material3.MaterialTheme as TvMaterialTheme
 import androidx.tv.material3.Surface as TvSurface
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawBehind
 import kotlinx.coroutines.flow.collectLatest
 import coil.request.ImageRequest
@@ -520,13 +518,13 @@ private fun AmberHome() {
     val accentColors = listOf(Color(0xFF78B7FF),Color(0xFFB69CFF),Color(0xFF72D6C1),Color(0xFFFFB86B),Color(0xFFFF82A8),Color(0xFFD0D5DA),Color(0xFFFFA6C9),Color(0xFFFFD166),Color(0xFFFF9B85),Color(0xFFC5A3FF),Color(0xFFA8D98B))
     val glassSurface = if (themeMode == 1) Color(0xFFF1F3F5) else Color(0xFF17232C)
     val glassFocus = accentColors[accentChoice].copy(alpha = if (themeMode == 1) .22f else .30f)
-    // App discovery + icon rendering run off the main thread; the splash stays up until the dock icons are ready.
+    // App discovery and icon rendering run off the main thread.
     var apps by remember { mutableStateOf<List<InstalledTvApp>>(emptyList()) }
     var screen by remember { mutableStateOf(Screen.HOME) }
     var iconMode by remember { mutableIntStateOf(prefs.getInt(KEY_ICON_MODE, if (prefs.getBoolean(KEY_MONO, false)) 1 else 0).coerceIn(0, 2)) }
     val mono = iconMode != 0
     var removeIconBackground by remember { mutableStateOf(prefs.getBoolean(KEY_ICON_NO_BG, false)) }
-    var fontChoice by remember { mutableIntStateOf(prefs.getInt(KEY_FONT, 0)) }
+    var fontChoice by remember { mutableIntStateOf(if (prefs.getInt(KEY_FONT, 0) == 3) 3 else 0) }
     var wallpaperItems by remember {
         mutableStateOf(runCatching { parseWallpaperCatalog(prefs.getString(KEY_WALLPAPER_CACHE, null).orEmpty()) }.getOrDefault(emptyList()))
     }
@@ -628,7 +626,7 @@ private fun AmberHome() {
     }
     var googleTypeface by remember { mutableStateOf<android.graphics.Typeface?>(null) }
     LaunchedEffect(fontChoice) { if (fontChoice == 3 && googleTypeface == null) googleTypeface = downloadInterFont(context) }
-    val font = when (fontChoice) { 1 -> FontFamily.Serif; 2 -> FontFamily.Monospace; 3 -> googleTypeface?.let { FontFamily(it) } ?: FontFamily.SansSerif; else -> FontFamily.SansSerif }
+    val font = if (fontChoice == 3) googleTypeface?.let { FontFamily(it) } ?: FontFamily.SansSerif else FontFamily.SansSerif
 
     CompositionLocalProvider(LocalAmberPalette provides AmberPalette(glassSurface, glassFocus, accentColors[accentChoice], if (themeMode == 1) Color(0xFF17232C).copy(alpha = .22f) else Color.White.copy(alpha = .28f), if (themeMode == 1) Color(0xFF17232C) else Color.White, if (themeMode == 1) Color(0xFF52616A) else Color.White.copy(alpha = .58f))) {
     Box(Modifier.fillMaxSize().background(if (themeMode == 1) Color(0xFFE9EDF0) else Color(0xFF080D12))) {
@@ -647,7 +645,7 @@ private fun AmberHome() {
             Screen.HOME -> {
                 val homeApps = dock.mapNotNull { p -> apps.find { it.packageName == p } }
                 if (homeLayout == 0) {
-                    // ============================== DOCK (frosted glass, bottom) ==============================
+                    // ============================== DOCK (bottom) ==============================
                     Box(Modifier.fillMaxSize()) {
                         Row(Modifier.fillMaxWidth().padding(start = 72.dp, end = 76.dp, top = 24.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             HomeClock(font)
@@ -659,7 +657,7 @@ private fun AmberHome() {
                         }
                         val dockShape = RoundedCornerShape(36.dp)
                         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 74.dp, end = 74.dp, bottom = 40.dp).height(148.dp).clip(dockShape)) {
-                            // Frosted-glass surface. The grain is generated once and cached, so scrolling never redraws it.
+                            // Solid surface; keep the Dock independent of wallpaper blur and texture effects.
                             Box(
                                 Modifier.fillMaxSize()
                                     .clip(dockShape)
@@ -1040,7 +1038,7 @@ private fun SettingsScreen(
     val palette = LocalAmberPalette.current
     val categories = listOf("Appearance" to "✦", "Home screen" to "⌂", "Dock & icons" to "◈", "Wallpaper" to "▧", "System" to "⚙")
     val iconModes = listOf("Full colour", "Monochrome", "Mono · colour on focus")
-    val fonts = listOf("System", "Serif", "Monospace", "Inter · Google Fonts")
+    val fonts = listOf("System", "Inter · Google Fonts")
     val accents = listOf("Ice blue", "Lavender", "Mint", "Amber", "Rose", "Neutral", "Pink", "Soft yellow", "Peach", "Lilac", "Sage")
     val paneShape = RoundedCornerShape(24.dp)
     Row(Modifier.fillMaxSize().padding(start = 76.dp, end = 76.dp, top = 30.dp, bottom = 30.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -1056,7 +1054,7 @@ private fun SettingsScreen(
                         0 -> {
                             item { SettingsGlassRow("Theme", if (themeMode == 0) "Dark" else "Light", "Dark or light appearance", "◐", onClick = { choiceDialog = SettingsChoice("Theme", listOf("Dark", "Light"), themeMode, onTheme) }) }
                             item { SettingsGlassRow("Accent colour", accents[accentChoice.coerceIn(accents.indices)], "Focus and highlight colour", "✦", onClick = { choiceDialog = SettingsChoice("Accent colour", accents, accentChoice, onAccent) }) }
-                            item { SettingsGlassRow("Typography", fonts[fontChoice.coerceIn(fonts.indices)], "System fonts or optional Inter from Google Fonts", "Aa", onClick = { choiceDialog = SettingsChoice("Typography", fonts, fontChoice.coerceIn(fonts.indices), onFont) }) }
+                            item { SettingsGlassRow("Typography", fonts[if (fontChoice == 3) 1 else 0], "System default or optional Inter from Google Fonts", "Aa", onClick = { choiceDialog = SettingsChoice("Typography", fonts, if (fontChoice == 3) 1 else 0) { onFont(if (it == 1) 3 else 0) } }) }
                         }
                         1 -> {
                             item { SettingsGlassRow("Layout", if (homeLayout == 0) "Dock" else "List", "Switch between the Dock and List home layouts", "▤", onClick = { choiceDialog = SettingsChoice("Home layout", listOf("Dock", "List"), homeLayout, onHomeLayout) }) }
@@ -1098,8 +1096,7 @@ private fun SettingsChoiceDialog(title: String, options: List<String>, selected:
             Text(title, color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
             Text("Choose an option", color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
             val accentSwatches = listOf(Color(0xFF78B7FF),Color(0xFFB69CFF),Color(0xFF72D6C1),Color(0xFFFFB86B),Color(0xFFFF82A8),Color(0xFFD0D5DA),Color(0xFFFFA6C9),Color(0xFFFFD166),Color(0xFFFF9B85),Color(0xFFC5A3FF),Color(0xFFA8D98B))
-            val surfaceSwatches = listOf(Color(0xFF17232C),Color(0xFF101820),Color(0xFF25212F),Color(0xFF202A24),Color(0xFF282828),Color(0xFF352432),Color(0xFF382F1D),Color(0xFF3A2925),Color(0xFF29233A),Color(0xFF263329))
-            val swatches = when (title) { "Accent colour" -> accentSwatches; "Glass tint" -> surfaceSwatches; else -> emptyList() }
+            val swatches = if (title == "Accent colour") accentSwatches else emptyList()
             LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(options.size) { index ->
                     val active = index == selected
@@ -1119,37 +1116,6 @@ private fun SettingsChoiceDialog(title: String, options: List<String>, selected:
     }
 }
 
-
-@Composable
-private fun SettingsTile(title: String, value: String, hint: String, glyph: String, onClick: () -> Unit) {
-    val palette = LocalAmberPalette.current
-    @OptIn(ExperimentalTvMaterial3Api::class)
-    TvSurface(onClick, Modifier.fillMaxWidth().height(142.dp), shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(22.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = palette.surface, focusedContainerColor = palette.focus),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.025f)) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 15.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Text(glyph, color = palette.text.copy(alpha = .9f), fontSize = 25.sp, fontWeight = FontWeight.Light)
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, color = palette.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text(value, color = palette.text.copy(alpha = .88f), fontSize = 14.sp)
-                Text(hint, color = palette.mutedText.copy(alpha = .9f), fontSize = 11.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingRow(title: String, value: String, hint: String, onClick: () -> Unit) {
-    @OptIn(ExperimentalTvMaterial3Api::class)
-    TvSurface(onClick, Modifier.fillMaxWidth().height(76.dp), shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(16.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = LocalAmberPalette.current.surface, focusedContainerColor = LocalAmberPalette.current.focus),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f)) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold); Text(hint, color = Color(0xFFB7C2C9), fontSize = 12.sp) }
-            Text(value, color = Color.White, fontSize = 16.sp)
-        }
-    }
-}
 
 @Composable
 private fun HomeClock(font: FontFamily, large: Boolean = false, alignEnd: Boolean = false) {
